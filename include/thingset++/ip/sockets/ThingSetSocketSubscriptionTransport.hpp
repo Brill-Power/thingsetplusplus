@@ -11,7 +11,7 @@
 #include <cstdint>
 #include <cstdio>
 #ifdef __ZEPHYR__
-#include <zephyr/net/net_if.h>
+#include "thingset++/internal/zephyr_net.hpp"
 #else
 #include <thread>
 #endif // __ZEPHYR__

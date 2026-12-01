@@ -11,8 +11,7 @@
 #include <string>
 #ifdef __ZEPHYR__
 #include <zephyr/kernel.h>
-#include <zephyr/net/net_if.h>
-#include <zephyr/net/socket.h>
+#include "thingset++/internal/zephyr_net.hpp"
 #else
 #include <sys/socket.h>
 #include <arpa/inet.h>

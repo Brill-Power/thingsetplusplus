@@ -10,9 +10,8 @@
 #ifdef __ZEPHYR__
 #include "thingset++/ip/sockets/ZephyrStubs.h"
 #include <zephyr/kernel.h>
-#include <zephyr/net/net_if.h>
+#include "thingset++/internal/zephyr_net.hpp"
 #include <zephyr/net/net_ip.h>
-#include <zephyr/net/socket.h>
 #else
 #include <unistd.h>
 #include <stdexcept>

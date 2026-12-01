@@ -191,8 +191,8 @@ static int get_recv_ctx(struct isotp_fast_ctx *ctx, struct isotp_fast_addr rx_ad
     }
 }
 
-struct isotp_fast_addr isotp_fast_get_reply_addr(struct isotp_fast_ctx *ctx,
-                                                 const struct isotp_fast_addr *addr)
+static struct isotp_fast_addr isotp_fast_get_reply_addr(struct isotp_fast_ctx *ctx,
+                                                        const struct isotp_fast_addr *addr)
 {
     switch (ctx->opts->addressing_mode) {
 #ifdef CONFIG_ISOTP_FAST_NORMAL_ADDRESSING

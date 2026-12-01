@@ -95,6 +95,8 @@ public:
     CanID();
     CanID(const uint32_t id, const uint32_t mask);
     CanID(const CanID &other);
+    /* declared because the copy constructor is; relying on the implicit one is deprecated */
+    CanID &operator=(const CanID &other) = default;
 
     operator uint32_t() const;
 

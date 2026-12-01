@@ -7,6 +7,9 @@ set(CMAKE_CXX_STANDARD 20)
 
 target_sources(app PRIVATE src/main.cpp)
 
+# The tests are held to the same warning set as the library
+target_link_libraries(app PRIVATE thingset_strict_interface)
+
 # User threads may only touch memory that is in a partition of their memory domain.
 # Put every global of ThingSet++ (the node registry, ...) and of this test (the
 # properties) into the partition that the test adds to its domain.
