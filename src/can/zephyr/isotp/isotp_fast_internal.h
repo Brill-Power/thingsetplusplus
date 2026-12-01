@@ -111,6 +111,7 @@ struct isotp_fast_recv_await_ctx
     struct isotp_fast_recv_ctx *rctx;
     /** What is left of a piece of the message that did not fit in the caller's buffer */
     struct net_buf *partial;
+    atomic_t in_use; /**< set while the context is allocated */
 };
 #endif
 
