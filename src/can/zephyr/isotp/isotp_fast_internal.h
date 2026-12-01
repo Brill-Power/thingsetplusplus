@@ -45,7 +45,6 @@ struct isotp_fast_send_ctx
     atomic_t in_use;                /**< set while the context is allocated */
     atomic_t work_pending;          /**< set when the state machine is due to run in the ISO-TP thread */
     struct isotp_fast_timer timer; /**< handles timeouts */
-    struct k_sem sem;              /**< used to ensure CF frames are sent in order */
     const uint8_t *data;           /**< source message buffer */
     uint16_t rem_len : 12;         /**< length of buffer; max len 4095 */
     enum isotp_tx_state state : 8; /**< current state of context */
@@ -62,6 +61,8 @@ struct isotp_fast_send_ctx
      * @ref isotp_fast_unbind)
      */
     atomic_t pending_cb;
+    atomic_t tx_error; /**< set by the sender thread if a frame could not be sent */
+    atomic_t retired;  /**< freed, but for frames that the sender has yet to report on */
 };
 
 /**
@@ -97,6 +98,8 @@ struct isotp_fast_recv_ctx
      * @ref isotp_fast_send_ctx.pending_cb
      */
     atomic_t pending_cb;
+    atomic_t tx_error; /**< set by the sender thread if a frame could not be sent */
+    atomic_t retired;  /**< freed, but for frames that the sender has yet to report on */
 };
 
 #ifdef CONFIG_ISOTP_FAST_BLOCKING_RECEIVE
