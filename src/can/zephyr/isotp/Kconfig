@@ -77,6 +77,10 @@ config ISOTP_FAST_RX_QUEUE_DEPTH
 config ISOTP_FAST_THREAD_STACK_SIZE
 	int "Stack size of the ISO-TP thread"
 	default 2048
+	help
+	  The thread runs the ISO-TP state machines and, from them, the
+	  callbacks given to isotp_fast_bind: whatever handles a received
+	  message runs on this stack, so size it for that.
 
 config ISOTP_FAST_THREAD_PRIORITY
 	int "Priority of the ISO-TP thread"
@@ -84,7 +88,8 @@ config ISOTP_FAST_THREAD_PRIORITY
 	range 0 NUM_PREEMPT_PRIORITIES
 	help
 	  Preemptible priority of the thread that processes received CAN
-	  frames. The thread only runs when frames are waiting.
+	  frames and runs the ISO-TP state machines. It only runs when there
+	  is something for it to do.
 
 config ISOTP_FAST_PER_FRAME_DISPATCH
 	bool "Per-frame dispatch"
