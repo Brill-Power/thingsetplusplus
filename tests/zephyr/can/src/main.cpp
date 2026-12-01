@@ -310,6 +310,68 @@ ZCLIENT_SERVER_TEST(test_multi_frame_request_to_absent_node,
     zassert_equal(5, value);
 )
 
+/* The tests of a bus on which nobody acknowledges anything need a real CAN controller
+ * that can be taken out of loopback mode, with nothing else connected to it. */
+#define HAS_REAL_CONTROLLER (!DT_NODE_HAS_COMPAT(DT_CHOSEN(zephyr_canbus), zephyr_can_loopback))
+
+#if HAS_REAL_CONTROLLER
+/* Normal mode with no other node: a frame is retransmitted for ever */
+static void leaveLoopback()
+{
+    zassert_ok(can_stop(canDevice));
+    zassert_ok(can_set_mode(canDevice, CAN_MODE_FD));
+    zassert_ok(can_start(canDevice));
+}
+
+static void returnToLoopback()
+{
+    /* stopping fails the frame that is stuck; those waiting behind it then fail at
+     * once, which they are given the time to do before the controller is restarted */
+    zassert_ok(can_stop(canDevice));
+    k_sleep(K_MSEC(100));
+    zassert_ok(can_set_mode(canDevice, CAN_MODE_LOOPBACK | CAN_MODE_FD));
+    zassert_ok(can_start(canDevice));
+}
+
+/* Requests on a bus where nothing is acknowledged must fail rather than hang, and must
+ * not cost anything for good: once the bus is back, an exchange works again. The
+ * multi-frame requests time out waiting for flow control while their first frame is
+ * still waiting to go out; there are more of them than there are send contexts. */
+ZCLIENT_SERVER_TEST(test_requests_without_acknowledgement,
+    leaveLoopback();
+
+    int value;
+    int64_t start = k_uptime_get();
+    auto dead = client.exec(0x1000, &value, 2, 3);
+    LOG_INF("single frame: result.code: 0x%x after %d ms", dead.code(), (int)(k_uptime_get() - start));
+    zassert_false(dead.success(), "exec must not succeed on a dead bus");
+
+    LargeArray values {};
+    for (int round = 0; round < 6; round++) {
+        start = k_uptime_get();
+        auto unsent = client.update(0x400, values);
+        LOG_INF("round %d: result.code: 0x%x after %d ms", round, unsent.code(), (int)(k_uptime_get() - start));
+        zassert_false(unsent.success(), "update must not succeed on a dead bus");
+    }
+
+    returnToLoopback();
+
+    auto result = client.exec(0x1000, &value, 2, 3);
+    zassert_true(result.success(), "exchange must work again once the bus is back");
+    zassert_equal(5, value);
+    for (size_t i = 0; i < values.size(); i++) {
+        values[i] = 1.5f * i;
+    }
+    auto updated = client.update(0x400, values);
+    zassert_true(updated.success(), "multi-frame exchange must work again once the bus is back");
+)
+#else
+ZTEST(ZephyrClientServer, test_requests_without_acknowledgement)
+{
+    ztest_test_skip();
+}
+#endif
+
 /* Transport lifecycle: repeatedly create a client to a node that never
  * answers, let the request time out, and destroy the transport. Historically
  * in-flight context handling could leak send contexts from a 4-deep slab and
@@ -420,6 +482,37 @@ static void *testSetup(void)
 }
 
 ZTEST_SUITE(ZephyrClientServer, NULL, testSetup, NULL, NULL, NULL);
+
+/* Publishing on a bus where nothing is acknowledged must fail, after the time allowed
+ * for a report frame, rather than block. More reports than can wait at once. */
+ZTEST(ZephyrReports, test_report_fails_without_acknowledgement)
+{
+#if HAS_REAL_CONTROLLER
+    auto server = ThingSetServerBuilder::build(canServerTransport);
+    leaveLoopback();
+
+    for (int round = 0; round < 8; round++) {
+        int64_t start = k_uptime_get();
+        bool published = server.publish(totalVoltage);
+        int elapsed = (int)(k_uptime_get() - start);
+        LOG_INF("round %d: publish returned %d after %d ms", round, published, elapsed);
+        zassert_false(published, "round %d: publish must not succeed on a dead bus", round);
+        zassert_true(elapsed <= CONFIG_THINGSET_PLUS_PLUS_CAN_REPORT_SEND_TIMEOUT + 20,
+                     "round %d: publish took %d ms", round, elapsed);
+    }
+
+    returnToLoopback();
+
+    k_sem_reset(&report.arrived);
+    totalVoltage = 61.5f;
+    zassert_true(server.publish(totalVoltage), "publish must work again once the bus is back");
+    zassert_ok(k_sem_take(&report.arrived, K_SECONDS(1)));
+    zassert_equal(61.5f, report.voltage);
+    totalVoltage = 24.0f;
+#else
+    ztest_test_skip();
+#endif
+}
 
 /* Each subscription holds a hardware RX filter for good, and a controller may have as
  * few as eight (STM32H7 FDCAN, extended IDs), which the interfaces, the server and the
