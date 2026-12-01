@@ -118,10 +118,12 @@ void ThingSetZephyrCanRequestResponseContext::onRequestResponseReceived(net_buf 
 {
     uint8_t errorResponse[] = { ThingSetStatusCode::internalServerError };
     size_t len = net_buf_frags_len(buffer);
-    int result = k_sem_take(&_lock, K_SECONDS(1));
-    bool taken;
+    /* Messages are handed over one at a time, by the ISO-TP thread, so this is not
+     * expected to be busy; if it is, the message is turned away, not waited with. */
+    int result = 0;
+    bool taken = !_busy.exchange(true);
     uint8_t *txBuffer;
-    if ((taken = (result == 0))) {
+    if (taken) {
         LOG_DEBUG("Linearising buffer of length %d into %p", len, _rxBuffer);
         len = net_buf_linearize(_rxBuffer, _rxBufferSize, buffer, 0, len);
         // if a response to a request we sent
@@ -160,7 +162,7 @@ void ThingSetZephyrCanRequestResponseContext::onRequestResponseReceived(net_buf 
         LOG_ERROR("Error %d sending reply to message from 0x%x", result, address.ext_id);
     }
     if (taken) {
-        k_sem_give(&_lock);
+        _busy = false;
     }
 }
 
