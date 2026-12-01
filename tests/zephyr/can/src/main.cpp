@@ -493,6 +493,36 @@ ZTEST(ZephyrClientServer, test_address_conflict)
     zassert_not_equal(0x30, latecomerAddress, "bound to an address that another node holds");
 }
 
+/* A subscription can be given up: its thread ends and what it used is free for the
+ * next one. More rounds than there are subscriptions to be had at once. */
+static k_sem lifecycleReport;
+
+ZTEST(ZephyrClientServer, test_subscription_lifecycle)
+{
+    auto server = ThingSetServerBuilder::build(canServerTransport);
+    k_sem_init(&lifecycleReport, 0, 1);
+
+    for (int round = 0; round < CONFIG_THINGSET_PLUS_PLUS_CAN_MAX_SUBSCRIPTIONS + 2; round++) {
+        bool subscribed;
+        int arrived;
+        {
+            ThingSetZephyrCanSubscriptionTransport subscription(clientInterface);
+            subscribed = subscription.subscribe([](auto &, auto &) { k_sem_give(&lifecycleReport); });
+            k_sem_reset(&lifecycleReport);
+            totalVoltage = 70.0f + round;
+            bool published = subscribed && server.publish(totalVoltage);
+            arrived = published ? k_sem_take(&lifecycleReport, K_SECONDS(1)) : -1;
+        }
+        zassert_true(subscribed, "round %d: could not subscribe", round);
+        zassert_ok(arrived, "round %d: no report received", round);
+    }
+
+    /* nobody is listening any more, which must do no harm */
+    zassert_true(server.publish(totalVoltage));
+    k_sleep(K_MSEC(50));
+    totalVoltage = 24.0f;
+}
+
 /* Transport lifecycle: repeatedly create a client to a node that never
  * answers, let the request time out, and destroy the transport. Historically
  * in-flight context handling could leak send contexts from a 4-deep slab and
