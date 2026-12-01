@@ -6,6 +6,7 @@
 #pragma once
 
 #include "thingset++/can/ThingSetCanInterface.hpp"
+#include <atomic>
 #include <functional>
 #include <zephyr/device.h>
 #include <zephyr/drivers/can.h>
@@ -36,20 +37,8 @@ public:
 class ThingSetZephyrCanInterface : public _ThingSetZephyrCanInterface
 {
 private:
-    enum AddressClaimEvent
-    {
-        alreadyUsed = 0x01,
-        discoverMessageSent = 0x02,
-    };
-
-    struct AddressClaimWorkItem {
-        k_work work;
-        ThingSetZephyrCanInterface *instance;
-    };
-
-    AddressClaimWorkItem _addressClaimWork;
-    k_event _events;
-    k_mutex _bindLock;
+    /// @brief Set when another node is heard claiming the address that this one is after.
+    std::atomic<bool> _addressInUse;
     int _claimFilterId;
     int _discoverFilterId;
 
@@ -64,13 +53,12 @@ public:
     bool claimAddress();
 
 private:
-    static void addressClaimWorkHandler(k_work *work);
-    static void onAddressDiscoverReceived(const device *dev, can_frame *frame, void *arg);
-    static void onAnyAddressDiscoverReceived(const device *dev, can_frame *frame, void *arg);
-    static void onAddressClaimReceived(const device *dev, can_frame *frame, void *arg);
-    static void onAddressDiscoverSent(const device *dev, int error, void *arg);
-    int addFilter(CanID &canId, void (*callback)(const device *, can_frame *, void *));
+    static void onAddressDiscoverReceived(const can_frame *frame, void *arg);
+    static void onAnyAddressDiscoverReceived(const can_frame *frame, void *arg);
+    static void onAddressClaimReceived(const can_frame *frame, void *arg);
+    int addFilter(CanID &canId, void (*callback)(const can_frame *, void *));
     bool claimAddress(uint8_t nodeAddress);
+    bool waitForAddressInUse(k_timeout_t timeout);
 };
 
 } // namespace ThingSet::Can::Zephyr

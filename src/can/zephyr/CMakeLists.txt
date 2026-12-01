@@ -1,4 +1,5 @@
-target_sources(thingset++ PRIVATE can_sender.c
+target_sources(thingset++ PRIVATE can_receiver.c
+    can_sender.c
     CanFrame.cpp
     ThingSetZephyrCanInterface.cpp
     ThingSetZephyrCanClientTransport.cpp
