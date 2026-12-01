@@ -109,6 +109,8 @@ struct isotp_fast_recv_await_ctx
     struct can_filter sender;
     struct k_sem sem;
     struct isotp_fast_recv_ctx *rctx;
+    /** What is left of a piece of the message that did not fit in the caller's buffer */
+    struct net_buf *partial;
 };
 #endif
 

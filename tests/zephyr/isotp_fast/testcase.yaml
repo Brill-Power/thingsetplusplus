@@ -16,6 +16,13 @@ tests:
   thingset++.isotp_fast.conformance.whole.fd:
     extra_configs:
       - CONFIG_CAN_FD_MODE=y
+  thingset++.isotp_fast.conformance.sync:
+    extra_configs:
+      - CONFIG_ISOTP_FAST_BLOCKING_RECEIVE=y
+  thingset++.isotp_fast.conformance.sync.fd:
+    extra_configs:
+      - CONFIG_ISOTP_FAST_BLOCKING_RECEIVE=y
+      - CONFIG_CAN_FD_MODE=y
   thingset++.isotp_fast.conformance.async:
     extra_configs:
       - CONFIG_ISOTP_FAST_PER_FRAME_DISPATCH=y
