@@ -10,6 +10,8 @@
 #include "thingset++/can/CanID.hpp"
 #include "thingset++/can/zephyr/CanFrame.hpp"
 #include "thingset++/internal/logging.hpp"
+#include <canbus/can_receiver.h>
+#include <canbus/can_sender.h>
 #include <chrono>
 #include <string.h>
 #include <zephyr/random/random.h>
@@ -38,28 +40,22 @@ bool ThingSetZephyrCanStubInterface::bind(uint8_t nodeAddress)
     return true;
 }
 
-void ThingSetZephyrCanInterface::addressClaimWorkHandler(k_work *work)
-{
-    AddressClaimWorkItem *item = CONTAINER_OF(work, AddressClaimWorkItem, work);
-    ThingSetZephyrCanInterface *self = item->instance;
-    self->claimAddress(self->_nodeAddress);
-}
+/* One interface binds at a time. Not a member of the class: a kernel object has to be
+ * known to the build, which one inside an object of the application's is not. */
+K_MUTEX_DEFINE(bindLock);
 
 ThingSetZephyrCanInterface::ThingSetZephyrCanInterface(const device *const canDevice)
-    : _ThingSetZephyrCanInterface(canDevice)
-{
-    k_work_init(&_addressClaimWork.work, addressClaimWorkHandler);
-    _addressClaimWork.instance = this;
-    k_mutex_init(&_bindLock);
-}
+    : _ThingSetZephyrCanInterface(canDevice), _addressInUse(false), _claimFilterId(-1), _discoverFilterId(-1)
+{}
 
 ThingSetZephyrCanInterface::~ThingSetZephyrCanInterface()
 {
-    can_remove_rx_filter(_canDevice, _discoverFilterId);
-    can_remove_rx_filter(_canDevice, _claimFilterId);
+    can_receiver_remove_filter(_discoverFilterId);
+    can_receiver_remove_filter(_claimFilterId);
 }
 
-void ThingSetZephyrCanInterface::onAddressClaimReceived(const device *dev, can_frame *frame, void *arg)
+/* The handlers of received frames run in the receiver thread */
+void ThingSetZephyrCanInterface::onAddressClaimReceived(const can_frame *frame, void *arg)
 {
     ThingSetZephyrCanInterface *self = (ThingSetZephyrCanInterface *)arg;
     auto canId = CanID::create(frame->id);
@@ -69,7 +65,7 @@ void ThingSetZephyrCanInterface::onAddressClaimReceived(const device *dev, can_f
     }
 
     if (self->_nodeAddress == canId.getSource()) {
-        k_event_post(&self->_events, AddressClaimEvent::alreadyUsed);
+        self->_addressInUse = true;
     }
 
     if (self->_addressClaimCallback) {
@@ -77,32 +73,32 @@ void ThingSetZephyrCanInterface::onAddressClaimReceived(const device *dev, can_f
     }
 }
 
-void ThingSetZephyrCanInterface::onAddressDiscoverSent(const device *dev, int error, void *arg)
-{
-    ThingSetZephyrCanInterface *self = (ThingSetZephyrCanInterface *)arg;
-    if (error == 0) {
-        k_event_post(&self->_events, AddressClaimEvent::discoverMessageSent);
-    }
-}
-
-void ThingSetZephyrCanInterface::onAnyAddressDiscoverReceived(const device *dev, can_frame *frame, void *arg)
+void ThingSetZephyrCanInterface::onAnyAddressDiscoverReceived(const can_frame *frame, void *arg)
 {
     ThingSetZephyrCanInterface *self = (ThingSetZephyrCanInterface *)arg;
     auto canId = CanID::create(frame->id);
     if (self->_nodeAddress == canId.getTarget()) {
         /* received a discovery frame for an address we are already in the process of claiming */
-        k_work_submit(&self->_addressClaimWork.work);
+        self->claimAddress(self->_nodeAddress);
     }
 }
 
-void ThingSetZephyrCanInterface::onAddressDiscoverReceived(const device *dev, can_frame *frame, void *arg)
+void ThingSetZephyrCanInterface::onAddressDiscoverReceived(const can_frame *, void *arg)
 {
     ThingSetZephyrCanInterface *self = (ThingSetZephyrCanInterface *)arg;
-    k_work_submit(&self->_addressClaimWork.work);
+    self->claimAddress(self->_nodeAddress);
 }
 
-static void onAddressClaimSent(const device *dev, int error, void *arg)
-{}
+/* Waits for another node to be heard claiming the address. There is no kernel object
+ * to wait on (see bindLock), hence the looking again every so often. */
+bool ThingSetZephyrCanInterface::waitForAddressInUse(k_timeout_t timeout)
+{
+    const int64_t end = k_uptime_ticks() + timeout.ticks;
+    while (!_addressInUse && k_uptime_ticks() < end) {
+        k_sleep(K_MSEC(10));
+    }
+    return _addressInUse;
+}
 
 bool ThingSetZephyrCanInterface::claimAddress(uint8_t nodeAddress)
 {
@@ -115,7 +111,8 @@ bool ThingSetZephyrCanInterface::claimAddress(uint8_t nodeAddress)
     frame.setFd(true);
     memcpy(frame.getData(), Eui::getArray().data(), Eui::getArray().size());
     frame.setLength(Eui::getArray().size());
-    return can_send(_canDevice, frame.getFrame(), K_MSEC(10), onAddressClaimSent, nullptr) == 0;
+    /* handed to the sender thread: whether and when it goes out is not waited for */
+    return can_sender_submit(_canDevice, frame.getFrame(), nullptr, nullptr) == 0;
 }
 
 bool ThingSetZephyrCanInterface::claimAddress()
@@ -127,7 +124,7 @@ bool ThingSetZephyrCanInterface::claimAddress()
     return claimAddress(_nodeAddress);
 }
 
-int ThingSetZephyrCanInterface::addFilter(CanID &canId, void (*callback)(const device *, can_frame *, void *))
+int ThingSetZephyrCanInterface::addFilter(CanID &canId, void (*callback)(const can_frame *, void *))
 {
     canId = canId.setMessageType(MessageType::network);
     can_filter filter = {
@@ -139,7 +136,7 @@ int ThingSetZephyrCanInterface::addFilter(CanID &canId, void (*callback)(const d
 #endif
         ,
     };
-    return can_add_rx_filter(_canDevice, callback, this, &filter);
+    return can_receiver_add_filter(_canDevice, &filter, callback, this);
 }
 
 namespace {
@@ -161,12 +158,11 @@ struct MutexGuard
 
 bool ThingSetZephyrCanInterface::bind(uint8_t nodeAddress)
 {
-    MutexGuard guard(_bindLock);
+    MutexGuard guard(bindLock);
 
     if (_nodeAddress == CanID::broadcastAddress) {
         _nodeAddress = nodeAddress;
         LOG_INFO("Starting address claim for CAN interface %s", _canDevice->name);
-        k_event_init(&_events);
 
         can_set_mode(_canDevice, can_get_mode(_canDevice) | CAN_MODE_FD);
         can_start(_canDevice);
@@ -176,7 +172,7 @@ bool ThingSetZephyrCanInterface::bind(uint8_t nodeAddress)
 
         CanFrame txFrame;
         while (1) {
-            k_event_clear(&_events, AddressClaimEvent::alreadyUsed);
+            _addressInUse = false;
 
             /* send out address discovery frame */
             uint8_t rand = sys_rand32_get() & 0xFF;
@@ -187,14 +183,13 @@ bool ThingSetZephyrCanInterface::bind(uint8_t nodeAddress)
                               .setTarget(_nodeAddress)
                               .setSource(CanID::anonymousAddress))
                    .setFd(true);
-            int err = can_send(_canDevice, txFrame.getFrame(), K_MSEC(10), onAddressDiscoverSent, this);
+            int err = can_sender_submit(_canDevice, txFrame.getFrame(), nullptr, nullptr);
             if (err != 0) {
                 k_sleep(K_MSEC(100));
                 continue;
             }
 
-            uint32_t event = k_event_wait(&_events, AddressClaimEvent::alreadyUsed, false, K_MSEC(500));
-            if (event & AddressClaimEvent::alreadyUsed) {
+            if (waitForAddressInUse(K_MSEC(500))) {
                 /* try again with new random node_addr between 0x01 and 0xFD */
                 uint8_t oldNodeAddress = _nodeAddress;
                 _nodeAddress = CanID::minAddress + sys_rand32_get() % ((CanID::maxAddress + 1) - CanID::minAddress);
@@ -223,7 +218,7 @@ bool ThingSetZephyrCanInterface::bind(uint8_t nodeAddress)
             }
         }
 
-        can_remove_rx_filter(_canDevice, anyDiscoverFilterId);
+        can_receiver_remove_filter(anyDiscoverFilterId);
 
         _discoverFilterId =
             addFilter(CanID().setSource(CanID::anonymousAddress).setTarget(_nodeAddress), onAddressDiscoverReceived);
