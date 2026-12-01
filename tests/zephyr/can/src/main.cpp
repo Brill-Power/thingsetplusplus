@@ -34,6 +34,12 @@ ThingSetReadWriteProperty<uint32_t, Subset::persisted> identifier { 0x20, 0, "id
 
 ThingSetUserFunction<0x1000, 0x0, "xAddNumber", int, int, int> doSomething([](auto x, auto y) { return x + y; });
 
+/* Big enough that a message carrying it does not fit in a single ISO-TP frame, nor
+ * in a single flow-control block (8 consecutive frames of at most 63 bytes): 150
+ * floats encode to 750 bytes, i.e. a first frame and 12 consecutive frames. */
+using LargeArray = std::array<float, 150>;
+ThingSetReadWriteProperty<LargeArray> largeArray { 0x400, 0, "largeArray" };
+
 #ifdef CONFIG_ARCH_POSIX
 #define TEST_THREAD_STACK_SIZE CONFIG_ARCH_POSIX_RECOMMENDED_STACK_SIZE
 #else
@@ -128,6 +134,44 @@ ZCLIENT_SERVER_TEST(test_update,
     zassert_equal(ThingSetStatusCode::changed, result.code());
     k_sleep(K_MSEC(100)); // `update` is async or something
     zassert_equal(25.0f, totalVoltage.getValue());
+)
+
+/* Multi-frame response to a single-frame request. Repeated, so that the ISO-TP
+ * contexts of one transfer are released and reused by the next. */
+ZCLIENT_SERVER_TEST(test_get_multi_frame_response,
+    for (int round = 0; round < 5; round++) {
+        for (size_t i = 0; i < largeArray.size(); i++) {
+            largeArray[i] = 0.5f * i + round;
+        }
+        LargeArray values {};
+        int64_t start = k_uptime_get();
+        auto result = client.get(0x400, values);
+        LOG_INF("round %d: result.code: 0x%x after %d ms", round, result.code(), (int)(k_uptime_get() - start));
+        zassert_true(result.success());
+        zassert_equal(ThingSetStatusCode::content, result.code());
+        for (size_t i = 0; i < values.size(); i++) {
+            zassert_equal(0.5f * i + round, values[i], "round %d: element %d differs", round, (int)i);
+        }
+    }
+)
+
+/* Multi-frame request with a single-frame response. */
+ZCLIENT_SERVER_TEST(test_update_multi_frame_request,
+    for (int round = 0; round < 5; round++) {
+        LargeArray values;
+        for (size_t i = 0; i < values.size(); i++) {
+            values[i] = 0.25f * i - round;
+        }
+        int64_t start = k_uptime_get();
+        auto result = client.update("largeArray", values);
+        LOG_INF("round %d: result.code: 0x%x after %d ms", round, result.code(), (int)(k_uptime_get() - start));
+        zassert_true(result.success());
+        zassert_equal(ThingSetStatusCode::changed, result.code());
+        k_sleep(K_MSEC(100)); // as for test_update
+        for (size_t i = 0; i < values.size(); i++) {
+            zassert_equal(values[i], largeArray[i], "round %d: element %d differs", round, (int)i);
+        }
+    }
 )
 
 /* Transport lifecycle: repeatedly create a client to a node that never
