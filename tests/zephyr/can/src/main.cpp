@@ -7,6 +7,7 @@
 
 #include <thingset++/can/zephyr/ThingSetZephyrCanClientTransport.hpp>
 #include <thingset++/can/zephyr/ThingSetZephyrCanServerTransport.hpp>
+#include <thingset++/can/zephyr/ThingSetZephyrCanSubscriptionTransport.hpp>
 #include <thingset++/ThingSetClient.hpp>
 #include <thingset++/ThingSetServer.hpp>
 #include <thingset++/ThingSetFunction.hpp>
@@ -51,6 +52,48 @@ K_THREAD_STACK_DEFINE(serverStack, TEST_THREAD_STACK_SIZE);
 
 k_thread clientThread;
 K_THREAD_STACK_DEFINE(clientStack, TEST_THREAD_STACK_SIZE);
+
+/* Reports and control messages are received on the same (loopback) bus that they are
+ * sent on. The subscriptions are made once, in the setup of the ZephyrReports suite:
+ * their listener threads run for as long as the transports exist. */
+ThingSetZephyrCanSubscriptionTransport reportSubscription(clientInterface);
+ThingSetZephyrCanControlSubscriptionTransport controlSubscription(clientInterface);
+
+struct Received
+{
+    k_sem arrived;
+    uint8_t source;
+    bool decoded;
+    bool hasVoltage;
+    float voltage;
+    bool hasArray;
+    LargeArray array;
+};
+
+static Received report;
+static Received control;
+
+/* Decodes into the Received rather than, as ThingSetListener does, into the node
+ * with the reported ID: on a single node that is the very property being published. */
+static void receive(Received &received, const Can::CanID &sender, ThingSetBinaryDecoder &decoder)
+{
+    uint16_t subset;
+    received.source = sender.getSource();
+    received.hasVoltage = false;
+    received.hasArray = false;
+    received.decoded = decoder.decode(&subset) && decoder.decodeMap<uint16_t>([&](uint16_t &id) {
+        if (id == 0x300) {
+            received.hasVoltage = true;
+            return decoder.decode(&received.voltage);
+        }
+        if (id == 0x400) {
+            received.hasArray = true;
+            return decoder.decode(&received.array);
+        }
+        return false;
+    });
+    k_sem_give(&received.arrived);
+}
 
 k_sem serverStarted;
 k_sem serverCompleted;
@@ -108,6 +151,9 @@ ZTEST(ZephyrClientServer, test_name) \
     }); \
 \
     k_sem_take(&serverCompleted, K_FOREVER); \
+    /* the thread objects are reused by the next test: wait for both to have exited */ \
+    k_thread_join(&clientThread, K_FOREVER); \
+    k_thread_join(&serverThread, K_FOREVER); \
 }
 
 ZCLIENT_SERVER_TEST(test_get_float,
@@ -173,6 +219,66 @@ ZCLIENT_SERVER_TEST(test_update_multi_frame_request,
         }
     }
 )
+
+/* A report that fits in one frame of the multi-frame report protocol */
+ZTEST(ZephyrReports, test_report_round_trip)
+{
+    auto server = ThingSetServerBuilder::build(serverTransport);
+    for (int round = 0; round < 5; round++) {
+        totalVoltage = 30.5f + round;
+        k_sem_reset(&report.arrived);
+        zassert_true(server.publish(totalVoltage));
+        zassert_ok(k_sem_take(&report.arrived, K_SECONDS(1)), "round %d: no report received", round);
+        zassert_true(report.decoded);
+        zassert_equal(0x01, report.source, "report from 0x%x", report.source);
+        zassert_true(report.hasVoltage);
+        zassert_false(report.hasArray);
+        zassert_equal(30.5f + round, report.voltage);
+    }
+    totalVoltage = 24.0f;
+}
+
+/* A report that is spread over many frames and reassembled by the subscriber */
+ZTEST(ZephyrReports, test_report_multi_frame_round_trip)
+{
+    auto server = ThingSetServerBuilder::build(serverTransport);
+    for (int round = 0; round < 5; round++) {
+        for (size_t i = 0; i < largeArray.size(); i++) {
+            largeArray[i] = 0.125f * i + round;
+        }
+        totalVoltage = 40.0f + round;
+        k_sem_reset(&report.arrived);
+        int64_t start = k_uptime_get();
+        zassert_true(server.publish(largeArray, totalVoltage));
+        zassert_ok(k_sem_take(&report.arrived, K_SECONDS(2)), "round %d: no report received", round);
+        LOG_INF("round %d: report received after %d ms", round, (int)(k_uptime_get() - start));
+        zassert_true(report.decoded);
+        zassert_equal(0x01, report.source, "report from 0x%x", report.source);
+        zassert_true(report.hasArray);
+        zassert_true(report.hasVoltage);
+        zassert_equal(40.0f + round, report.voltage);
+        for (size_t i = 0; i < report.array.size(); i++) {
+            zassert_equal(0.125f * i + round, report.array[i], "round %d: element %d differs", round, (int)i);
+        }
+    }
+    totalVoltage = 24.0f;
+}
+
+/* A control message (single-frame report), as the HMCU sends to the modules */
+ZTEST(ZephyrReports, test_control_round_trip)
+{
+    for (int round = 0; round < 5; round++) {
+        totalVoltage = 50.25f + round;
+        k_sem_reset(&control.arrived);
+        zassert_true(serverTransport.sendControl(totalVoltage));
+        zassert_ok(k_sem_take(&control.arrived, K_SECONDS(1)), "round %d: no control message received", round);
+        zassert_true(control.decoded);
+        zassert_equal(0x01, control.source, "control message from 0x%x", control.source);
+        zassert_true(control.hasVoltage);
+        zassert_equal(50.25f + round, control.voltage);
+    }
+    totalVoltage = 24.0f;
+}
 
 /* Transport lifecycle: repeatedly create a client to a node that never
  * answers, let the request time out, and destroy the transport. Historically
@@ -284,3 +390,18 @@ static void *testSetup(void)
 }
 
 ZTEST_SUITE(ZephyrClientServer, NULL, testSetup, NULL, NULL, NULL);
+
+/* Each subscription holds a hardware RX filter for good, and a controller may have as
+ * few as eight (STM32H7 FDCAN, extended IDs), which the interfaces, the server and the
+ * client tests above already need. Hence a suite of their own: suites run in
+ * alphabetical order, so this one subscribes after the client transports have gone. */
+static void *reportsSetup(void)
+{
+    k_sem_init(&report.arrived, 0, 1);
+    k_sem_init(&control.arrived, 0, 1);
+    zassert_true(reportSubscription.subscribe([](auto &sender, auto &decoder) { receive(report, sender, decoder); }));
+    zassert_true(controlSubscription.subscribe([](auto &sender, auto &decoder) { receive(control, sender, decoder); }));
+    return nullptr;
+}
+
+ZTEST_SUITE(ZephyrReports, NULL, reportsSetup, NULL, NULL, NULL);
