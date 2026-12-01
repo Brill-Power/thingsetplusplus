@@ -10,6 +10,7 @@
 #include "thingset++/can/CanID.hpp"
 #include "thingset++/can/zephyr/CanFrame.hpp"
 #include "thingset++/internal/logging.hpp"
+#include "can_kernel_objects.h"
 #include <canbus/can_receiver.h>
 #include <canbus/can_sender.h>
 #include <chrono>
@@ -39,10 +40,6 @@ bool ThingSetZephyrCanStubInterface::bind(uint8_t nodeAddress)
     _isBound = true;
     return true;
 }
-
-/* One interface binds at a time. Not a member of the class: a kernel object has to be
- * known to the build, which one inside an object of the application's is not. */
-K_MUTEX_DEFINE(bindLock);
 
 ThingSetZephyrCanInterface::ThingSetZephyrCanInterface(const device *const canDevice)
     : _ThingSetZephyrCanInterface(canDevice), _addressInUse(false), _claimFilterId(-1), _discoverFilterId(-1)
@@ -90,7 +87,8 @@ void ThingSetZephyrCanInterface::onAddressDiscoverReceived(const can_frame *, vo
 }
 
 /* Waits for another node to be heard claiming the address. There is no kernel object
- * to wait on (see bindLock), hence the looking again every so often. */
+ * to wait on (an interface cannot have one of its own; see can_kernel_objects.c), hence
+ * the looking again every so often. */
 bool ThingSetZephyrCanInterface::waitForAddressInUse(k_timeout_t timeout)
 {
     const int64_t end = k_uptime_ticks() + timeout.ticks;
@@ -158,7 +156,8 @@ struct MutexGuard
 
 bool ThingSetZephyrCanInterface::bind(uint8_t nodeAddress)
 {
-    MutexGuard guard(bindLock);
+    /* one interface binds at a time */
+    MutexGuard guard(thingset_can_bind_lock);
 
     if (_nodeAddress == CanID::broadcastAddress) {
         _nodeAddress = nodeAddress;

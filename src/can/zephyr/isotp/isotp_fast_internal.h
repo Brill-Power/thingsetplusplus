@@ -82,10 +82,6 @@ struct isotp_fast_recv_ctx
     struct isotp_fast_timer timer; /**< handles timeouts */
     struct net_buf *buffer; /**< head node of buffer */
     struct net_buf *frag;   /**< current fragment */
-#ifdef ISOTP_FAST_RECEIVE_QUEUE
-    struct k_msgq recv_queue;
-    uint8_t recv_queue_pool[sizeof(struct net_buf *) * CONFIG_ISOTP_FAST_RX_MAX_PACKET_COUNT];
-#endif
     uint16_t rem_len : 12;         /**< remaining length of incoming message */
     enum isotp_rx_state state : 8; /**< current state of context */
     int8_t error;
@@ -110,7 +106,6 @@ struct isotp_fast_recv_await_ctx
 {
     sys_snode_t node;
     struct can_filter sender;
-    struct k_sem sem;
     struct isotp_fast_recv_ctx *rctx;
     /** What is left of a piece of the message that did not fit in the caller's buffer */
     struct net_buf *partial;
