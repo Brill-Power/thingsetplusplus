@@ -6,4 +6,6 @@ tests:
     filter: CONFIG_ARCH_HAS_USERSPACE
     integration_platforms:
       - qemu_x86
-    extra_args: EXTRA_CFLAGS=-Werror
+    extra_args:
+      - EXTRA_CFLAGS=-Werror
+      - EXTRA_CXXFLAGS=-Werror

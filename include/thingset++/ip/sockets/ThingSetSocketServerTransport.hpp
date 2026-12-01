@@ -12,8 +12,7 @@
 #include <cstdio>
 #ifdef __ZEPHYR__
 #include <zephyr/kernel.h>
-#include <zephyr/net/net_if.h>
-#include <zephyr/net/socket.h>
+#include "thingset++/internal/zephyr_net.hpp"
 #include <zephyr/posix/poll.h>
 #else
 #include <poll.h>

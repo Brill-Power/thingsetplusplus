@@ -26,8 +26,8 @@ std::array<uint8_t, 1024> clientRxBuffer;
 std::array<uint8_t, 1024> clientTxBuffer;
 ThingSetZephyrCanInterface serverInterface(canDevice);
 ThingSetZephyrCanInterface clientInterface(canDevice);
-ThingSetZephyrCanServerTransport serverTransport(serverInterface, serverRxBuffer, serverTxBuffer);
-ThingSetZephyrCanClientTransport clientTransport(clientInterface, 0x01, clientRxBuffer, clientTxBuffer);
+ThingSetZephyrCanServerTransport canServerTransport(serverInterface, serverRxBuffer, serverTxBuffer);
+ThingSetZephyrCanClientTransport canClientTransport(clientInterface, 0x01, clientRxBuffer, clientTxBuffer);
 
 ThingSetReadWriteProperty<float> totalVoltage { 0x300, 0, "totalVoltage", 24.0f };
 
@@ -102,7 +102,7 @@ k_sem clientCompleted;
 static void runServer(void *, void *, void *)
 {
     LOG_INF("Server starting up");
-    auto server = ThingSetServerBuilder::build(serverTransport);
+    auto server = ThingSetServerBuilder::build(canServerTransport);
     server.listen();
     k_sem_give(&serverStarted);
     k_sem_take(&clientCompleted, K_FOREVER);
@@ -141,7 +141,7 @@ ZTEST(ZephyrClientServer, test_name) \
         LOG_INF("Creating client"); \
         std::array<uint8_t, 1024> localRxBuffer; \
         std::array<uint8_t, 1024> localTxBuffer; \
-        ThingSetClient client(clientTransport, localRxBuffer, localTxBuffer); \
+        ThingSetClient client(canClientTransport, localRxBuffer, localTxBuffer); \
         zassert_true(client.connect()); \
         LOG_INF("Client connected"); \
 \
@@ -223,7 +223,7 @@ ZCLIENT_SERVER_TEST(test_update_multi_frame_request,
 /* A report that fits in one frame of the multi-frame report protocol */
 ZTEST(ZephyrReports, test_report_round_trip)
 {
-    auto server = ThingSetServerBuilder::build(serverTransport);
+    auto server = ThingSetServerBuilder::build(canServerTransport);
     for (int round = 0; round < 5; round++) {
         totalVoltage = 30.5f + round;
         k_sem_reset(&report.arrived);
@@ -241,7 +241,7 @@ ZTEST(ZephyrReports, test_report_round_trip)
 /* A report that is spread over many frames and reassembled by the subscriber */
 ZTEST(ZephyrReports, test_report_multi_frame_round_trip)
 {
-    auto server = ThingSetServerBuilder::build(serverTransport);
+    auto server = ThingSetServerBuilder::build(canServerTransport);
     for (int round = 0; round < 5; round++) {
         for (size_t i = 0; i < largeArray.size(); i++) {
             largeArray[i] = 0.125f * i + round;
@@ -264,13 +264,13 @@ ZTEST(ZephyrReports, test_report_multi_frame_round_trip)
     totalVoltage = 24.0f;
 }
 
-/* A control message (single-frame report), as the HMCU sends to the modules */
+/* A control message (single-frame report) */
 ZTEST(ZephyrReports, test_control_round_trip)
 {
     for (int round = 0; round < 5; round++) {
         totalVoltage = 50.25f + round;
         k_sem_reset(&control.arrived);
-        zassert_true(serverTransport.sendControl(totalVoltage));
+        zassert_true(canServerTransport.sendControl(totalVoltage));
         zassert_ok(k_sem_take(&control.arrived, K_SECONDS(1)), "round %d: no control message received", round);
         zassert_true(control.decoded);
         zassert_equal(0x01, control.source, "control message from 0x%x", control.source);
