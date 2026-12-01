@@ -5,6 +5,8 @@
  */
 
 #include "thingset++/ThingSetTextEncoder.hpp"
+#include <cstdarg>
+#include <cstdio>
 #include <inttypes.h>
 
 #ifndef CONFIG_THINGSET_PLUS_PLUS_TEXT_FLOAT_PRECISION
@@ -16,6 +18,48 @@
 #define TS_FLOAT_FORMAT  "%." TS_PP_STR(CONFIG_THINGSET_PLUS_PLUS_TEXT_FLOAT_PRECISION) "f"
 
 namespace ThingSet {
+
+bool ThingSetTextEncoder::append(const std::string_view &text)
+{
+    if (text.size() > _responseSize - _responsePosition) {
+        return false;
+    }
+    memcpy(_responseBuffer + _responsePosition, text.data(), text.size());
+    _responsePosition += text.size();
+    return true;
+}
+
+bool ThingSetTextEncoder::appendFormat(const char *format, ...)
+{
+    /* vsnprintf always terminates what it writes. Formatting straight into the response
+     * buffer would therefore cost a value that needs exactly what is left of the buffer
+     * its last character, so the text is formatted here first. This is long enough for
+     * any integer and for any float (39 digits, the point, the fraction and a sign). */
+    char text[48];
+    va_list arguments;
+
+    va_start(arguments, format);
+    int length = vsnprintf(text, sizeof(text), format, arguments);
+    va_end(arguments);
+    if (length < 0) {
+        return false;
+    }
+    if ((size_t)length < sizeof(text)) {
+        return append(std::string_view(text, length));
+    }
+
+    /* Longer than that, which only a very large double is (up to some 320 characters):
+     * format it in place after all, with room for the terminator. */
+    size_t available = _responseSize - _responsePosition;
+    va_start(arguments, format);
+    length = vsnprintf(_responseBuffer + _responsePosition, available, format, arguments);
+    va_end(arguments);
+    if (length < 0 || (size_t)length >= available) {
+        return false;
+    }
+    _responsePosition += length;
+    return true;
+}
 
 bool ThingSetTextEncoder::encode(const std::string_view &value)
 {
@@ -39,7 +83,7 @@ bool ThingSetTextEncoder::encode(std::string &value)
 
 bool ThingSetTextEncoder::encode(const char *value)
 {
-    return append('"') && appendFormat(value, "%s") && append('"');
+    return append('"') && append(std::string_view(value)) && append('"');
 }
 
 bool ThingSetTextEncoder::encode(char *value)
@@ -49,27 +93,27 @@ bool ThingSetTextEncoder::encode(char *value)
 
 bool ThingSetTextEncoder::encode(const float &value)
 {
-    return appendFormat((double)value, TS_FLOAT_FORMAT);
+    return appendFormat(TS_FLOAT_FORMAT, (double)value);
 }
 
 bool ThingSetTextEncoder::encode(const float *value)
 {
-    return appendFormat((double)*value, TS_FLOAT_FORMAT);
+    return appendFormat(TS_FLOAT_FORMAT, (double)*value);
 }
 
 bool ThingSetTextEncoder::encode(const double &value)
 {
-    return appendFormat(value, TS_FLOAT_FORMAT);
+    return appendFormat(TS_FLOAT_FORMAT, value);
 }
 
 bool ThingSetTextEncoder::encode(const double *value)
 {
-    return appendFormat(*value, TS_FLOAT_FORMAT);
+    return appendFormat(TS_FLOAT_FORMAT, *value);
 }
 
 bool ThingSetTextEncoder::encode(const bool &value)
 {
-    return appendFormat(value ? "true" : "false", "%s");
+    return append(std::string_view(value ? "true" : "false"));
 }
 
 bool ThingSetTextEncoder::encode(const bool *value)
@@ -79,87 +123,87 @@ bool ThingSetTextEncoder::encode(const bool *value)
 
 bool ThingSetTextEncoder::encode(const uint8_t &value)
 {
-    return appendFormat(value, "%" PRIu8);
+    return appendFormat("%" PRIu8, value);
 }
 
 bool ThingSetTextEncoder::encode(const uint8_t *value)
 {
-    return appendFormat(*value, "%" PRIu8);
+    return appendFormat("%" PRIu8, *value);
 }
 
 bool ThingSetTextEncoder::encode(const uint16_t &value)
 {
-    return appendFormat(value, "%" PRIu16);
+    return appendFormat("%" PRIu16, value);
 }
 
 bool ThingSetTextEncoder::encode(const uint16_t *value)
 {
-    return appendFormat(*value, "%" PRIu16);
+    return appendFormat("%" PRIu16, *value);
 }
 
 bool ThingSetTextEncoder::encode(const uint32_t &value)
 {
-    return appendFormat(value, "%" PRIu32);
+    return appendFormat("%" PRIu32, value);
 }
 
 bool ThingSetTextEncoder::encode(const uint32_t *value)
 {
-    return appendFormat(*value, "%" PRIu32);
+    return appendFormat("%" PRIu32, *value);
 }
 
 bool ThingSetTextEncoder::encode(const uint64_t &value)
 {
-    return appendFormat(value, "%" PRIu64);
+    return appendFormat("%" PRIu64, value);
 }
 
 bool ThingSetTextEncoder::encode(const uint64_t *value)
 {
-    return appendFormat(*value, "%" PRIu64);
+    return appendFormat("%" PRIu64, *value);
 }
 
 bool ThingSetTextEncoder::encode(const int8_t &value)
 {
-    return appendFormat(value, "%" PRIi8);
+    return appendFormat("%" PRIi8, value);
 }
 
 bool ThingSetTextEncoder::encode(const int8_t *value)
 {
-    return appendFormat(*value, "%" PRIi8);
+    return appendFormat("%" PRIi8, *value);
 }
 
 bool ThingSetTextEncoder::encode(const int16_t &value)
 {
-    return appendFormat(value, "%" PRIi16);
+    return appendFormat("%" PRIi16, value);
 }
 
 bool ThingSetTextEncoder::encode(const int16_t *value)
 {
-    return appendFormat(*value, "%" PRIi16);
+    return appendFormat("%" PRIi16, *value);
 }
 
 bool ThingSetTextEncoder::encode(const int32_t &value)
 {
-    return appendFormat(value, "%" PRIi32);
+    return appendFormat("%" PRIi32, value);
 }
 
 bool ThingSetTextEncoder::encode(const int32_t *value)
 {
-    return appendFormat(*value, "%" PRIi32);
+    return appendFormat("%" PRIi32, *value);
 }
 
 bool ThingSetTextEncoder::encode(const int64_t &value)
 {
-    return appendFormat(value, "%" PRIi64);
+    return appendFormat("%" PRIi64, value);
 }
 
 bool ThingSetTextEncoder::encode(const int64_t *value)
 {
-    return appendFormat(*value, "%" PRIi64);
+    return appendFormat("%" PRIi64, *value);
 }
 
 bool ThingSetTextEncoder::encodeNull()
 {
-    return appendFormat("null", "%s");
+    return append(std::string_view("null"));
 }
 
 bool ThingSetTextEncoder::encodePreamble()
