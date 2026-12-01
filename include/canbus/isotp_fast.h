@@ -32,6 +32,7 @@ struct isotp_fast_addr
 };
 
 struct isotp_fast_ctx;
+struct isotp_fast_rx_queue;
 
 /**
  * Callback invoked when a message is received.
@@ -136,6 +137,8 @@ struct isotp_fast_ctx
     const struct device *can_dev;
     /** Identifies the CAN filter which filters incoming messages */
     int filter_id;
+    /** Queue of the frames that passed the filter; owned by the context while bound */
+    struct isotp_fast_rx_queue *rx_queue;
     /** Pointer to context options described above */
     const struct isotp_fast_opts *opts;
     /** Callback that is invoked when a message is received */
