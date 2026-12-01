@@ -712,9 +712,117 @@ static void send_can_rx(struct isotp_fast_send_ctx *sctx, struct can_frame *fram
     k_work_submit(&sctx->work);
 }
 
-static void can_rx_callback(const struct device *dev, struct can_frame *frame, void *arg)
+/*
+ * Place received frames into a queue that is bound to a context and service them
+ * from a thread. 
+ */
+struct isotp_fast_rx_queue
 {
-    struct isotp_fast_ctx *ctx = arg;
+    struct k_msgq msgq;
+    struct can_frame frames[CONFIG_ISOTP_FAST_RX_QUEUE_DEPTH];
+    /* The context that the queue is bound to; NULL if the queue is free */
+    struct isotp_fast_ctx *ctx;
+};
+
+static struct isotp_fast_rx_queue rx_queues[CONFIG_ISOTP_FAST_MAX_BINDINGS];
+/* guards the assignment of queues to contexts, and the processing of a frame */
+static K_MUTEX_DEFINE(rx_queues_lock);
+
+static K_THREAD_STACK_DEFINE(isotp_fast_thread_stack, CONFIG_ISOTP_FAST_THREAD_STACK_SIZE);
+static struct k_thread isotp_fast_thread;
+static bool isotp_fast_thread_started;
+
+static void process_frame(struct isotp_fast_ctx *ctx, struct can_frame *frame);
+
+static void isotp_fast_thread_main(void *p1, void *p2, void *p3)
+{
+    struct k_poll_event events[ARRAY_SIZE(rx_queues)];
+
+    ARG_UNUSED(p1);
+    ARG_UNUSED(p2);
+    ARG_UNUSED(p3);
+
+    /* All queues are waited on, bound or not: nothing arrives in a free one */
+    for (size_t i = 0; i < ARRAY_SIZE(rx_queues); i++) {
+        k_poll_event_init(&events[i], K_POLL_TYPE_MSGQ_DATA_AVAILABLE, K_POLL_MODE_NOTIFY_ONLY,
+                          &rx_queues[i].msgq);
+    }
+
+    while (true) {
+        k_poll(events, ARRAY_SIZE(events), K_FOREVER);
+
+        for (size_t i = 0; i < ARRAY_SIZE(rx_queues); i++) {
+            struct isotp_fast_rx_queue *queue = &rx_queues[i];
+            struct can_frame frame;
+
+            events[i].state = K_POLL_STATE_NOT_READY;
+
+            while (k_msgq_get(&queue->msgq, &frame, K_NO_WAIT) == 0) {
+                k_mutex_lock(&rx_queues_lock, K_FOREVER);
+                if (queue->ctx != NULL) {
+                    /* TODO: The timers and the CAN TX callbacks of a transfer still run
+                     * in interrupt context, and its work item on the system work queue.
+                     * They rely on a frame being processed without interruption, as it
+                     * was when this was done in the driver's RX interrupt. Remove once
+                     * they have all moved into this thread. */
+                    unsigned int key = irq_lock();
+                    process_frame(queue->ctx, &frame);
+                    irq_unlock(key);
+                }
+                k_mutex_unlock(&rx_queues_lock);
+            }
+        }
+    }
+}
+
+/* Gives the context a free queue, and starts the thread if this is the first use */
+static struct isotp_fast_rx_queue *acquire_rx_queue(struct isotp_fast_ctx *ctx)
+{
+    struct isotp_fast_rx_queue *queue = NULL;
+
+    k_mutex_lock(&rx_queues_lock, K_FOREVER);
+
+    if (!isotp_fast_thread_started) {
+        for (size_t i = 0; i < ARRAY_SIZE(rx_queues); i++) {
+            k_msgq_init(&rx_queues[i].msgq, (char *)rx_queues[i].frames, sizeof(struct can_frame),
+                        ARRAY_SIZE(rx_queues[i].frames));
+        }
+        k_thread_create(&isotp_fast_thread, isotp_fast_thread_stack,
+                        K_THREAD_STACK_SIZEOF(isotp_fast_thread_stack), isotp_fast_thread_main,
+                        NULL, NULL, NULL, K_PRIO_PREEMPT(CONFIG_ISOTP_FAST_THREAD_PRIORITY), 0,
+                        K_NO_WAIT);
+        k_thread_name_set(&isotp_fast_thread, "isotp_fast");
+        isotp_fast_thread_started = true;
+    }
+
+    for (size_t i = 0; i < ARRAY_SIZE(rx_queues); i++) {
+        if (rx_queues[i].ctx == NULL) {
+            queue = &rx_queues[i];
+            k_msgq_purge(&queue->msgq);
+            queue->ctx = ctx;
+            break;
+        }
+    }
+
+    k_mutex_unlock(&rx_queues_lock);
+
+    return queue;
+}
+
+static void release_rx_queue(struct isotp_fast_ctx *ctx)
+{
+    k_mutex_lock(&rx_queues_lock, K_FOREVER);
+    if (ctx->rx_queue != NULL) {
+        ctx->rx_queue->ctx = NULL;
+        k_msgq_purge(&ctx->rx_queue->msgq);
+        ctx->rx_queue = NULL;
+    }
+    k_mutex_unlock(&rx_queues_lock);
+}
+
+/* Routes a received frame to the transfer that it belongs to */
+static void process_frame(struct isotp_fast_ctx *ctx, struct can_frame *frame)
+{
     int index = 0;
     struct isotp_fast_addr sender_addr = {
         .ext_id = frame->id,
@@ -986,12 +1094,22 @@ int isotp_fast_bind(struct isotp_fast_ctx *ctx, const struct device *can_dev,
 
     struct can_filter filter;
     prepare_filter(&filter, rx_addr.ext_id, opts);
-    ctx->filter_id = can_add_rx_filter(ctx->can_dev, can_rx_callback, ctx, &filter);
+
+    ctx->rx_queue = acquire_rx_queue(ctx);
+    if (ctx->rx_queue == NULL) {
+        LOG_ERR("No RX queue left for %x:%x (see CONFIG_ISOTP_FAST_MAX_BINDINGS)", filter.id,
+                filter.mask);
+        ctx->filter_id = -1;
+        return ISOTP_NO_CTX_LEFT;
+    }
+
+    ctx->filter_id = can_add_rx_filter_msgq(ctx->can_dev, &ctx->rx_queue->msgq, &filter);
     if (ctx->filter_id < 0) {
         /* Without this check a full filter table used to be reported as a
          * successful bind, and every subsequent exchange timed out */
         LOG_ERR("Failed to add RX filter for %x:%x (err %d)", filter.id, filter.mask,
                 ctx->filter_id);
+        release_rx_queue(ctx);
         return ISOTP_NO_FREE_FILTER;
     }
 
@@ -1078,6 +1196,9 @@ int isotp_fast_unbind(struct isotp_fast_ctx *ctx)
     if (ctx->filter_id >= 0 && ctx->can_dev) {
         can_remove_rx_filter(ctx->can_dev, ctx->filter_id);
         ctx->filter_id = -1;
+        /* frames still queued are dropped; returns once the ISO-TP thread is not
+         * in the middle of processing a frame for this context */
+        release_rx_queue(ctx);
     }
 
 #ifdef CONFIG_ISOTP_FAST_BLOCKING_RECEIVE
