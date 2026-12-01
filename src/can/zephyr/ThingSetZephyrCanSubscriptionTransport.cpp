@@ -21,7 +21,7 @@ void ThingSetZephyrCanSubscriptionTransport::ZephyrCanSubscriptionListener::runL
     std::map<uint8_t, StreamingCanThingSetBinaryDecoder<CanFrame>> decodersByNodeAddress;
     while (true)
     {
-        can_frame rawFrame = _frameQueue.pop();
+        can_frame rawFrame = nextFrame();
         CanFrame frame(rawFrame);
         handle(frame, frame.getId(), frame.getId().getSource(), decodersByNodeAddress, _callback);
     }
@@ -54,7 +54,7 @@ void ThingSetZephyrCanControlSubscriptionTransport::ZephyrCanSubscriptionListene
     buffer[1] = 0xA1; // map with one entry
     while (true)
     {
-        can_frame rawFrame = _frameQueue.pop();
+        can_frame rawFrame = nextFrame();
         CanFrame frame(rawFrame);
         uint16_t itemId = frame.getId().getDataId();
         size_t i = 2;

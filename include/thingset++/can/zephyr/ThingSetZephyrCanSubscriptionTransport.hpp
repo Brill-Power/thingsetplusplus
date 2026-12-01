@@ -8,7 +8,7 @@
 #include "thingset++/can/ThingSetCanSubscriptionTransport.hpp"
 #include "thingset++/can/zephyr/ThingSetZephyrCanInterface.hpp"
 #include "thingset++/can/zephyr/CanFrame.hpp"
-#include "thingset++/zephyr/MessageQueue.hpp"
+#include <canbus/can_listener.h>
 #include "thingset++/internal/logging.hpp"
 #include <functional>
 
@@ -23,23 +23,20 @@ protected:
     {
     private:
         const device *const _canDevice;
-        int _filterId;
-        k_thread _thread;
+        /// @brief Identifies the thread and the queue of frames, which are not members:
+        /// see canbus/can_listener.h.
+        int _listenerId;
 
     protected:
-        ThingSet::Zephyr::MessageQueue<can_frame, CONFIG_THINGSET_PLUS_PLUS_CAN_SUBSCRIPTION_QUEUE_DEPTH> _frameQueue;
         std::function<void(const CanID &, ThingSetBinaryDecoder &)> _callback;
-        K_KERNEL_STACK_MEMBER(_threadStack, CONFIG_THINGSET_PLUS_PLUS_CAN_SUBSCRIPTION_THREAD_STACK_SIZE);
 
     public:
-        _ZephyrCanSubscriptionListener(const device *const canDevice) : _canDevice(canDevice), _filterId(-1)
+        _ZephyrCanSubscriptionListener(const device *const canDevice) : _canDevice(canDevice), _listenerId(-1)
         {}
 
         ~_ZephyrCanSubscriptionListener()
         {
-            if (_filterId >= 0) {
-                can_remove_rx_filter(_canDevice, _filterId);
-            }
+            can_listener_stop(_listenerId);
         }
 
         bool run(std::function<void(const CanID &, ThingSetBinaryDecoder &)> callback)
@@ -50,10 +47,12 @@ protected:
                 .mask = canId.getMask(),
                 .flags = CAN_FILTER_IDE,
             };
-            _filterId = can_add_rx_filter(_canDevice, onPublicationFrameReceived, this, &canFilter);
             _callback = callback;
-            k_thread_create(&_thread, this->_threadStack, K_THREAD_STACK_SIZEOF(this->_threadStack), runListener,
-                this, nullptr, nullptr, CONFIG_THINGSET_PLUS_PLUS_CAN_SUBSCRIPTION_THREAD_PRIORITY, 0, K_NO_WAIT);
+            int result = can_listener_start(_canDevice, &canFilter, runListener, this);
+            if (result < 0) {
+                LOG_ERROR("Failed to start listening: %d", result);
+                return false;
+            }
             return true;
         }
 
@@ -61,25 +60,20 @@ protected:
         virtual void runListener() = 0;
         virtual const CanID &getCanIdForFilter() const = 0;
 
-    private:
-        static void runListener(void *param1, void *, void *)
+        /// @brief Waits for the next frame. For the listener's thread.
+        can_frame nextFrame()
         {
-            auto self = (_ZephyrCanSubscriptionListener *)param1;
-            self->runListener();
+            can_frame frame;
+            can_listener_receive(_listenerId, &frame, K_FOREVER);
+            return frame;
         }
 
-        static void onPublicationFrameReceived(const device *canDevice, can_frame *frame, void *userData)
+    private:
+        static void runListener(int listenerId, void *userData)
         {
             auto self = (_ZephyrCanSubscriptionListener *)userData;
-            self->onPublicationFrameReceived(frame);
-        }
-
-        void onPublicationFrameReceived(can_frame *frame)
-        {
-            if (!_frameQueue.push(*frame))
-            {
-                LOG_ERROR("Failed to push frame to queue");
-            }
+            self->_listenerId = listenerId;
+            self->runListener();
         }
     };
 
