@@ -34,11 +34,17 @@ ThingSetReadWriteProperty<uint32_t, Subset::persisted> identifier { 0x20, 0, "id
 
 ThingSetUserFunction<0x1000, 0x0, "xAddNumber", int, int, int> doSomething([](auto x, auto y) { return x + y; });
 
+#ifdef CONFIG_ARCH_POSIX
+#define TEST_THREAD_STACK_SIZE CONFIG_ARCH_POSIX_RECOMMENDED_STACK_SIZE
+#else
+#define TEST_THREAD_STACK_SIZE 8192
+#endif
+
 k_thread serverThread;
-K_THREAD_STACK_DEFINE(serverStack, CONFIG_ARCH_POSIX_RECOMMENDED_STACK_SIZE);
+K_THREAD_STACK_DEFINE(serverStack, TEST_THREAD_STACK_SIZE);
 
 k_thread clientThread;
-K_THREAD_STACK_DEFINE(clientStack, CONFIG_ARCH_POSIX_RECOMMENDED_STACK_SIZE);
+K_THREAD_STACK_DEFINE(clientStack, TEST_THREAD_STACK_SIZE);
 
 k_sem serverStarted;
 k_sem serverCompleted;
