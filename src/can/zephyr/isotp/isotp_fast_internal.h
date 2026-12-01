@@ -30,6 +30,16 @@
  * Internal send context. Used to manage the transmission of a single
  * message greater than 1 CAN frame in size.
  */
+/**
+ * A one-shot timeout of a transfer. Checked by the ISO-TP thread, which runs the
+ * transfer's timeout handler once the deadline has passed.
+ */
+struct isotp_fast_timer
+{
+    atomic_t active;   /**< set while the timeout is running */
+    uint32_t deadline; /**< in ticks of uptime, modulo 2^32 */
+};
+
 struct isotp_fast_send_ctx
 {
     sys_snode_t node;               /**< linked list node in @ref isotp_send_ctx_list */
@@ -37,7 +47,7 @@ struct isotp_fast_send_ctx
     struct isotp_fast_addr tx_addr; /**< Address used on sent message frames */
     atomic_t in_use;                /**< set while the context is allocated */
     atomic_t work_pending;          /**< set when the state machine is due to run in the ISO-TP thread */
-    struct k_timer timer;          /**< handles timeouts */
+    struct isotp_fast_timer timer; /**< handles timeouts */
     struct k_sem sem;              /**< used to ensure CF frames are sent in order */
     const uint8_t *data;           /**< source message buffer */
     uint16_t rem_len : 12;         /**< length of buffer; max len 4095 */
@@ -68,7 +78,7 @@ struct isotp_fast_recv_ctx
     struct isotp_fast_addr rx_addr; /**< Address on received frames */
     atomic_t in_use;                /**< set while the context is allocated */
     atomic_t work_pending;          /**< set when the state machine is due to run in the ISO-TP thread */
-    struct k_timer timer;   /**< handles timeouts */
+    struct isotp_fast_timer timer; /**< handles timeouts */
     struct net_buf *buffer; /**< head node of buffer */
     struct net_buf *frag;   /**< current fragment */
 #ifdef ISOTP_FAST_RECEIVE_QUEUE

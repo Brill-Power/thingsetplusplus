@@ -280,6 +280,36 @@ ZTEST(ZephyrReports, test_control_round_trip)
     totalVoltage = 24.0f;
 }
 
+/* A multi-frame request to a node that is not there. The first frame goes out, no flow
+ * control frame comes back, and the transfer has to time out and let go of its
+ * context. There are more rounds than send contexts, so that one which is not let go
+ * of shows; the final exchange proves the shared client still works. */
+static std::array<uint8_t, 64> unansweredTransportRx;
+static std::array<uint8_t, 1024> unansweredTransportTx;
+static std::array<uint8_t, 64> unansweredClientRx;
+static std::array<uint8_t, 1024> unansweredClientTx;
+
+ZCLIENT_SERVER_TEST(test_multi_frame_request_to_absent_node,
+    LargeArray values {};
+    for (int round = 0; round < 6; round++) {
+        ThingSetZephyrCanClientTransport absentTransport(clientInterface, 0x55, unansweredTransportRx,
+                                                         unansweredTransportTx);
+        ThingSetClient absentClient(absentTransport, unansweredClientRx, unansweredClientTx);
+        zassert_true(absentClient.connect());
+        int64_t start = k_uptime_get();
+        auto absentResult = absentClient.update(0x400, values);
+        int elapsed = (int)(k_uptime_get() - start);
+        LOG_INF("round %d: result.code: 0x%x after %d ms", round, absentResult.code(), elapsed);
+        zassert_false(absentResult.success(), "update of an absent node must not succeed");
+        zassert_true(elapsed >= 900 && elapsed <= 1500, "round %d: gave up after %d ms", round, elapsed);
+    }
+
+    int value;
+    auto result = client.exec(0x1000, &value, 2, 3);
+    zassert_true(result.success(), "shared client must still work");
+    zassert_equal(5, value);
+)
+
 /* Transport lifecycle: repeatedly create a client to a node that never
  * answers, let the request time out, and destroy the transport. Historically
  * in-flight context handling could leak send contexts from a 4-deep slab and
