@@ -280,6 +280,63 @@ ZTEST(isotp_fast_conformance, test_receive_sf_after_malformed)
     get_sf(&ctx, DATA_SIZE_SF);
 }
 
+/* The buffers that messages are received into are a fixed stock, which every message
+ * has to give back in full, however it ends. Many more messages than there are
+ * buffers: single frames first, then ones that are cut short by a wrong sequence
+ * number, and a good one to finish. */
+ZTEST(isotp_fast_conformance, test_receive_many)
+{
+    int ret;
+    struct frame_desired single_frame, ff_frame, fc_frame;
+
+#ifdef CONFIG_CAN_FD_MODE
+    single_frame.data[0] = (SF_PCI_TYPE << PCI_TYPE_POS);
+    single_frame.data[1] = DATA_SIZE_SF;
+#else
+    single_frame.data[0] = SF_PCI_BYTE_1;
+#endif
+    memcpy(&single_frame.data[SF_LEN_BYTE], random_data, DATA_SIZE_SF);
+    single_frame.length = CAN_MAX_DLEN;
+
+    for (int i = 0; i < 3 * CONFIG_ISOTP_FAST_RX_MAX_PACKET_COUNT; i++) {
+        send_frame_series(&single_frame, 1, rx_can_id);
+        get_sf(&ctx, DATA_SIZE_SF);
+    }
+
+    ff_frame.data[0] = FF_PCI_BYTE_1(DATA_SEND_LENGTH);
+    ff_frame.data[1] = FF_PCI_BYTE_2(DATA_SEND_LENGTH);
+    memcpy(&ff_frame.data[2], random_data, DATA_SIZE_FF);
+    ff_frame.length = DATA_SIZE_FF + 2;
+
+    fc_frame.data[0] = FC_PCI_BYTE_1(FC_PCI_CTS);
+    fc_frame.data[1] = FC_PCI_BYTE_2(fc_opts.bs);
+    fc_frame.data[2] = FC_PCI_BYTE_3(fc_opts.stmin);
+    fc_frame.length = DATA_SIZE_FC;
+
+    filter_id = add_rx_msgq(tx_can_id, CAN_EXT_ID_MASK);
+    zassert_true((filter_id >= 0), "Negative filter number [%d]", filter_id);
+
+    prepare_cf_frames(des_frames, ARRAY_SIZE(des_frames), random_data + DATA_SIZE_FF,
+                      sizeof(random_data) - DATA_SIZE_FF);
+    /* the second consecutive frame says that it is the third */
+    des_frames[1].data[0] = CF_PCI_BYTE_1 | (3 & 0x0F);
+
+    for (int i = 0; i < CONFIG_ISOTP_FAST_RX_MAX_PACKET_COUNT + 5; i++) {
+        send_frame_series(&ff_frame, 1, rx_can_id);
+        check_frame_series(&fc_frame, 1, &frame_msgq);
+        send_frame_series(des_frames, 2, rx_can_id);
+
+        /* whatever arrived before the error may be handed over first */
+        do {
+            ret = blocking_recv(data_buf, sizeof(data_buf), K_MSEC(200));
+        } while (ret > 0);
+        zassert_equal(ret, ISOTP_N_WRONG_SN, "Round %d: expected wrong SN but got %d", i, ret);
+    }
+
+    send_frame_series(&single_frame, 1, rx_can_id);
+    get_sf(&ctx, DATA_SIZE_SF);
+}
+
 ZTEST(isotp_fast_conformance, test_send_sf_fixed)
 {
     int ret;

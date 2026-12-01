@@ -147,9 +147,92 @@ K_MEM_SLAB_DEFINE(isotp_recv_await_ctx_slab, sizeof(struct isotp_fast_recv_await
  * number of buffers) and CONFIG_ISOTP_FAST_RX_MAX_PACKET_COUNT (i.e. how big a
  * message does one anticipate receiving).
  */
-NET_BUF_POOL_DEFINE(isotp_rx_pool,
-                    CONFIG_ISOTP_FAST_RX_MAX_PACKET_COUNT,
-                    CAN_MAX_DLEN - 1, sizeof(int), NULL);
+/*
+ * Storage for what is received. A message is handed to the receive callback as a
+ * struct net_buf, one per frame, but these do not come from a net_buf pool: allocating
+ * from one and returning to it are things that only the kernel can do. They are set up
+ * here instead, over storage of our own, and must not be passed to net_buf_ref() or
+ * net_buf_unref(). The functions that only look at a buffer, or move data in and out
+ * of it, work on them as on any other.
+ */
+#define ISOTP_FAST_FRAG_HEADER_SIZE ROUND_UP(sizeof(struct net_buf) + sizeof(int), sizeof(void *))
+
+struct isotp_fast_frag
+{
+    /** A struct net_buf followed by its user data: the length yet to come of the message */
+    uint8_t header[ISOTP_FAST_FRAG_HEADER_SIZE] __aligned(sizeof(void *));
+    uint8_t data[CAN_MAX_DLEN - 1];
+    atomic_t in_use;
+};
+
+static struct isotp_fast_frag frags[CONFIG_ISOTP_FAST_RX_MAX_PACKET_COUNT];
+
+static struct net_buf *frag_alloc(void)
+{
+    for (size_t i = 0; i < ARRAY_SIZE(frags); i++) {
+        if (atomic_cas(&frags[i].in_use, 0, 1)) {
+            struct net_buf *buf = (struct net_buf *)frags[i].header;
+
+            memset(frags[i].header, 0, sizeof(frags[i].header));
+            buf->ref = 1;
+            buf->user_data_size = sizeof(int);
+            buf->__buf = frags[i].data;
+            buf->data = frags[i].data;
+            buf->size = sizeof(frags[i].data);
+            return buf;
+        }
+    }
+    return NULL;
+}
+
+/* Frees the buffer and those chained to it. Does nothing for NULL. */
+static void frag_free(struct net_buf *buf)
+{
+    while (buf != NULL) {
+        struct isotp_fast_frag *frag = CONTAINER_OF((uint8_t *)buf, struct isotp_fast_frag, header[0]);
+
+        buf = buf->frags;
+        atomic_clear(&frag->in_use);
+    }
+}
+
+#ifndef ISOTP_FAST_RECEIVE_QUEUE
+static void frag_append(struct net_buf *head, struct net_buf *buf)
+{
+    while (head->frags != NULL) {
+        head = head->frags;
+    }
+    head->frags = buf;
+}
+#else
+/* Frees what has been received and not been read */
+static void drain_recv_queue(struct isotp_fast_recv_ctx *rctx)
+{
+    struct net_buf *buf;
+
+    while (k_msgq_get(&rctx->recv_queue, &buf, K_NO_WAIT) == 0) {
+        frag_free(buf);
+    }
+}
+
+/* Hands the buffer being filled on to whoever reads the queue, whose it then is */
+static void queue_frag(struct isotp_fast_recv_ctx *rctx)
+{
+    int *p_rem_len = net_buf_user_data(rctx->frag);
+
+    *p_rem_len = rctx->rem_len;
+    if (k_msgq_put(&rctx->recv_queue, &rctx->frag, K_NO_WAIT) != 0) {
+        LOG_ERR("Receive queue full; dropping %d bytes", rctx->frag->len);
+        frag_free(rctx->frag);
+    }
+    else {
+        LOG_DBG("Enqueued item; remaining length %d, queue size %d", *p_rem_len,
+                k_msgq_num_used_get(&rctx->recv_queue));
+    }
+    rctx->frag = NULL;
+    rctx->buffer = NULL;
+}
+#endif
 
 static int get_send_ctx(struct isotp_fast_ctx *ctx, struct isotp_fast_addr tx_addr, bool create_if_not_found,
                         struct isotp_fast_send_ctx **sctx)
@@ -230,11 +313,18 @@ static inline void free_recv_ctx(struct isotp_fast_recv_ctx *rctx)
     k_mutex_lock(&ctx_lock, K_FOREVER);
     sys_slist_find_and_remove(&rctx->ctx->isotp_recv_ctx_list, &rctx->node);
     k_mutex_unlock(&ctx_lock);
-    net_buf_unref(rctx->buffer);
 #ifdef ISOTP_FAST_RECEIVE_QUEUE
+    /* the buffers that were read are their reader's; those in the queue still, and the
+     * one being filled, are freed here */
+    drain_recv_queue(rctx);
+    frag_free(rctx->frag);
     k_msgq_purge(&rctx->recv_queue);
     k_msgq_cleanup(&rctx->recv_queue);
+#else
+    frag_free(rctx->buffer);
 #endif
+    rctx->frag = NULL;
+    rctx->buffer = NULL;
     /* as for a send context: the sender thread may yet report on a flow control frame */
     atomic_set(&rctx->retired, 1);
     if (atomic_get(&rctx->pending_cb) == 0 && atomic_cas(&rctx->retired, 1, 0)) {
@@ -326,14 +416,18 @@ static int get_recv_ctx(struct isotp_fast_ctx *ctx, struct isotp_fast_addr rx_ad
         context = found;
         LOG_DBG("Found existing receive context %x", rx_addr.ext_id);
         *rctx = context;
-        context->frag = net_buf_alloc(&isotp_rx_pool, K_NO_WAIT);
+        if (context->frag != NULL && context->frag->len == 0) {
+            /* the buffer for the frame before was not used */
+            return 0;
+        }
+        context->frag = frag_alloc();
         if (context->frag == NULL) {
             LOG_ERR("No free buffers");
             free_recv_ctx(*rctx);
             return ISOTP_NO_NET_BUF_LEFT;
         }
 #ifndef ISOTP_FAST_RECEIVE_QUEUE
-        net_buf_frag_add(context->buffer, context->frag);
+        frag_append(context->buffer, context->frag);
 #endif
         return 0;
     }
@@ -349,7 +443,7 @@ static int get_recv_ctx(struct isotp_fast_ctx *ctx, struct isotp_fast_addr rx_ad
             LOG_ERR("No space for receive context.");
             return ISOTP_NO_CTX_LEFT;
         }
-        context->buffer = net_buf_alloc(&isotp_rx_pool, K_NO_WAIT);
+        context->buffer = frag_alloc();
         if (!context->buffer) {
             atomic_clear(&context->in_use);
             LOG_ERR("No net bufs.");
@@ -528,8 +622,9 @@ static void notify_waiting_receiver(struct isotp_fast_recv_ctx *rctx)
             rctx->pending = true;
             if (rctx->error) {
                 /* What had arrived and has not been read is of no use any more. Purging
-                 * it also wakes a receiver that is waiting for more, so that it sees the
-                 * error. */
+                 * the queue also wakes a receiver that is waiting for more, so that it
+                 * sees the error. */
+                drain_recv_queue(rctx);
                 k_msgq_purge(&rctx->recv_queue);
             }
             if (k_sem_count_get(&awaiter->sem) == 0) {
@@ -558,7 +653,7 @@ static void receive_state_machine(struct isotp_fast_recv_ctx *rctx)
         LOG_DBG("Remaining length %d (%d), enqueued %d", *p_rem_len, rctx->rem_len,
                 k_msgq_num_used_get(&rctx->recv_queue));
         rctx->ctx->recv_callback(frag, *p_rem_len, rctx->rx_addr, rctx->ctx->recv_cb_arg);
-        net_buf_unref(frag);
+        frag_free(frag);
     }
 #endif
 
@@ -574,7 +669,7 @@ static void receive_state_machine(struct isotp_fast_recv_ctx *rctx)
             break;
 
         case ISOTP_RX_STATE_PROCESS_FF:
-            LOG_DBG("SM process FF. Length: %d", rctx->rem_len + rctx->frag->len);
+            LOG_DBG("SM process FF. Length to come: %d", rctx->rem_len);
             if (rctx->ctx->opts->bs == 0
                 && rctx->rem_len > CONFIG_ISOTP_FAST_RX_MAX_PACKET_COUNT * (CAN_MAX_DLEN - 1))
             {
@@ -705,15 +800,11 @@ static bool process_ff_sf(struct isotp_fast_recv_ctx *rctx, struct can_frame *fr
             return true;
     }
 
-    LOG_DBG("Current buffer size %d; adding %d", rctx->buffer->len, payload_len);
+    LOG_DBG("Adding %d", payload_len);
     net_buf_add_mem(rctx->frag, &frame->data[index], payload_len);
     rctx->rem_len -= payload_len;
 #ifdef ISOTP_FAST_RECEIVE_QUEUE
-    int *p_rem_len = net_buf_user_data(rctx->frag);
-    *p_rem_len = rctx->rem_len;
-    k_msgq_put(&rctx->recv_queue, &rctx->frag, K_NO_WAIT);
-    LOG_DBG("Enqueued item; remaining length %d, queue size %d", *p_rem_len,
-            k_msgq_num_used_get(&rctx->recv_queue));
+    queue_frag(rctx);
 #endif
     return true;
 }
@@ -746,11 +837,7 @@ static void process_cf(struct isotp_fast_recv_ctx *rctx, struct can_frame *frame
     net_buf_add_mem(rctx->frag, &frame->data[index], data_len);
     rctx->rem_len -= data_len;
 #ifdef ISOTP_FAST_RECEIVE_QUEUE
-    int *p_rem_len = net_buf_user_data(rctx->frag);
-    *p_rem_len = rctx->rem_len;
-    k_msgq_put(&rctx->recv_queue, &rctx->frag, K_NO_WAIT); /* what if this fails? */
-    LOG_DBG("Enqueued item; remaining length %d, queue size %d", *p_rem_len,
-            k_msgq_num_used_get(&rctx->recv_queue));
+    queue_frag(rctx);
 #endif
     LOG_DBG("Added %d bytes; %d bytes remaining", data_len, rctx->rem_len);
 
@@ -1415,7 +1502,7 @@ static void free_recv_await_ctx(struct isotp_fast_ctx *ctx, struct isotp_fast_re
 {
     sys_slist_find_and_remove(&ctx->wait_recv_list, &actx->node);
     if (actx->partial) {
-        net_buf_unref(actx->partial);
+        frag_free(actx->partial);
     }
     if (actx->rctx) {
         free_recv_ctx(actx->rctx);
@@ -1646,7 +1733,7 @@ int isotp_fast_recv(struct isotp_fast_ctx *ctx, struct can_filter sender, uint8_
             actx->partial = frag;
             break;
         }
-        net_buf_unref(frag);
+        frag_free(frag);
         if (rem_len == 0) {
             complete = true;
             break;
