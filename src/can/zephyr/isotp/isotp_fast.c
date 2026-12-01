@@ -305,7 +305,7 @@ static int get_recv_ctx(struct isotp_fast_ctx *ctx, struct isotp_fast_addr rx_ad
         context->error = 0;
         atomic_clear(&context->pending_cb);
     #ifdef ISOTP_FAST_RECEIVE_QUEUE
-        k_msgq_init(&context->recv_queue, context->recv_queue_pool, sizeof(struct net_buf *),
+        k_msgq_init(&context->recv_queue, (char *)context->recv_queue_pool, sizeof(struct net_buf *),
                     CONFIG_ISOTP_FAST_RX_MAX_PACKET_COUNT);
         LOG_DBG("Queue of length %d created", k_msgq_num_free_get(&context->recv_queue));
     #endif
@@ -603,7 +603,8 @@ static void receive_state_machine(struct isotp_fast_recv_ctx *rctx)
     }
 }
 
-static void process_ff_sf(struct isotp_fast_recv_ctx *rctx, struct can_frame *frame)
+/* Returns false if the frame is not the start of a message, and is to be ignored */
+static bool process_ff_sf(struct isotp_fast_recv_ctx *rctx, struct can_frame *frame)
 {
     int index = 0;
     uint8_t payload_len;
@@ -613,7 +614,7 @@ static void process_ff_sf(struct isotp_fast_recv_ctx *rctx, struct can_frame *fr
             LOG_DBG("Got FF IRQ");
             if (frame->dlc != ISOTP_FF_DL_MIN) {
                 LOG_DBG("FF DLC invalid. Ignore");
-                return;
+                return false;
             }
 
             rctx->rem_len = receive_get_ff_length(frame->data);
@@ -627,12 +628,14 @@ static void process_ff_sf(struct isotp_fast_recv_ctx *rctx, struct can_frame *fr
         case ISOTP_PCI_TYPE_SF:
             LOG_DBG("Got SF IRQ");
             rctx->rem_len = receive_get_sf_length(frame->data, &index);
-            payload_len = MIN(rctx->rem_len, CAN_MAX_DLEN - index);
-            LOG_DBG("SF length %d", payload_len);
-            if (payload_len > can_dlc_to_bytes(frame->dlc)) {
+            /* the whole of a single frame message has to be in this frame, after the
+             * length */
+            if (rctx->rem_len == 0 || rctx->rem_len > can_dlc_to_bytes(frame->dlc) - index) {
                 LOG_DBG("SF DL does not fit. Ignore");
-                return;
+                return false;
             }
+            payload_len = rctx->rem_len;
+            LOG_DBG("SF length %d", payload_len);
 
             rctx->state = ISOTP_RX_STATE_PROCESS_SF;
             break;
@@ -640,8 +643,7 @@ static void process_ff_sf(struct isotp_fast_recv_ctx *rctx, struct can_frame *fr
         default:
             LOG_DBG("Got unexpected frame. Ignore");
             receive_report_error(rctx, ISOTP_N_UNEXP_PDU);
-            submit_recv_work(rctx);
-            return;
+            return true;
     }
 
     LOG_DBG("Current buffer size %d; adding %d", rctx->buffer->len, payload_len);
@@ -654,6 +656,7 @@ static void process_ff_sf(struct isotp_fast_recv_ctx *rctx, struct can_frame *fr
     LOG_DBG("Enqueued item; remaining length %d, queue size %d", *p_rem_len,
             k_msgq_num_used_get(&rctx->recv_queue));
 #endif
+    return true;
 }
 
 static void process_cf(struct isotp_fast_recv_ctx *rctx, struct can_frame *frame)
@@ -747,7 +750,11 @@ static void receive_can_rx(struct isotp_fast_ctx *ctx, struct isotp_fast_addr se
 
     switch (rctx->state) {
         case ISOTP_RX_STATE_WAIT_FF_SF:
-            process_ff_sf(rctx, frame);
+            if (!process_ff_sf(rctx, frame)) {
+                /* not the start of a message: the context made for it is not needed */
+                free_recv_ctx(rctx);
+                return;
+            }
             break;
 
         case ISOTP_RX_STATE_WAIT_CF:
