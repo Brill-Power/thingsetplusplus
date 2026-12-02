@@ -624,6 +624,54 @@ ZTEST_USER(ZephyrClientServer, test_subscription_lifecycle)
     totalVoltage = 24.0f;
 }
 
+/* A subscription keeps a decoder, from the heap, for each node that it hears from. One
+ * that is given up has to give them back: enough rounds for the heap to run out if it
+ * does not (where the heap has a size: see CONFIG_COMMON_LIBC_MALLOC_ARENA_SIZE). */
+ZTEST_USER(ZephyrClientServer, test_subscriptions_give_memory_back)
+{
+    auto server = ThingSetServerBuilder::build(canServerTransport);
+
+    for (int round = 0; round < 60; round++) {
+        static Shared<ThingSetZephyrCanSubscriptionTransport> room;
+        Local<ThingSetZephyrCanSubscriptionTransport> subscription(
+            room, [] { return ThingSetZephyrCanSubscriptionTransport(clientInterface); });
+        k_sem_reset(&lifecycleReport);
+        zassert_true(subscription->subscribe([](auto &, auto &) { k_sem_give(&lifecycleReport); }),
+                     "round %d: could not subscribe", round);
+        zassert_true(server.publish(totalVoltage), "round %d: could not publish", round);
+        zassert_ok(k_sem_take(&lifecycleReport, K_SECONDS(1)), "round %d: no report received", round);
+    }
+}
+
+/* What a subscription is doing with a report when it is given up, it finishes: its
+ * thread is not cut short, which would leave whatever the callback holds held. */
+static std::atomic<bool> slowCallbackStarted;
+static std::atomic<bool> slowCallbackFinished;
+
+ZTEST_USER(ZephyrClientServer, test_subscription_finishes_what_it_is_doing)
+{
+    auto server = ThingSetServerBuilder::build(canServerTransport);
+    slowCallbackStarted = false;
+    slowCallbackFinished = false;
+    {
+        static Shared<ThingSetZephyrCanSubscriptionTransport> room;
+        Local<ThingSetZephyrCanSubscriptionTransport> subscription(
+            room, [] { return ThingSetZephyrCanSubscriptionTransport(clientInterface); });
+        zassert_true(subscription->subscribe([](auto &, auto &) {
+            slowCallbackStarted = true;
+            k_sleep(K_MSEC(100));
+            slowCallbackFinished = true;
+        }));
+        zassert_true(server.publish(totalVoltage));
+        for (int i = 0; i < 50 && !slowCallbackStarted; i++) {
+            k_sleep(K_MSEC(1));
+        }
+        zassert_true(slowCallbackStarted.load(), "no report received");
+        zassert_false(slowCallbackFinished.load());
+    }
+    zassert_true(slowCallbackFinished.load(), "the callback was cut short");
+}
+
 /* Transport lifecycle: repeatedly create a client to a node that never
  * answers, let the request time out, and destroy the transport. Historically
  * in-flight context handling could leak send contexts from a 4-deep slab and
