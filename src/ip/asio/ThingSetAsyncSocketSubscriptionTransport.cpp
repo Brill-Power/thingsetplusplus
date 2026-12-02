@@ -29,7 +29,7 @@ ThingSetAsyncSocketSubscriptionTransport::~ThingSetAsyncSocketSubscriptionTransp
 
 awaitable<void> ThingSetAsyncSocketSubscriptionTransport::listener(std::function<void(const asio::ip::udp::endpoint &, ThingSetBinaryDecoder &)> callback)
 {
-    std::map<asio::ip::udp::endpoint, StreamingUdpThingSetBinaryDecoder>  decodersBySender;
+    SenderDecoders<asio::ip::udp::endpoint, StreamingUdpThingSetBinaryDecoder> decodersBySender;
     for (;;) {
         Frame frame;
         auto buffer = asio::buffer(frame.buffer, THINGSET_STREAMING_MSG_SIZE);

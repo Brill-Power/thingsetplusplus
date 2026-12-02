@@ -64,7 +64,7 @@ bool _ThingSetSocketSubscriptionTransport::subscribe(std::function<void(const So
 
 void _ThingSetSocketSubscriptionTransport::runListener()
 {
-    std::map<decltype(_listenAddress.sin_addr.s_addr), StreamingUdpThingSetBinaryDecoder>  decodersBySender;
+    SenderDecoders<decltype(_listenAddress.sin_addr.s_addr), StreamingUdpThingSetBinaryDecoder> decodersBySender;
     pollfd listenPoll {};
     listenPoll.fd = _listenSocketHandle;
     listenPoll.events = POLLIN;
