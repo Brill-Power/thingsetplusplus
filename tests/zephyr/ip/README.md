@@ -21,6 +21,19 @@ west build -b qemu_x86 -- -DEXTRA_CONF_FILE=userspace.conf
 The emulated machines catch less than a microcontroller with a memory protection unit
 does: there, a user thread that reaches into the stack of another is stopped.
 
+## As the least important part of an application
+
+With `load.conf` every thread of the tests, of the server and of the network stack is
+preemptible and below priority 1, and a thread of the highest priority keeps the
+processor to itself for 3 ms in every 10 ms. It can be combined with user mode:
+
+```
+west build -b <board> -- "-DEXTRA_CONF_FILE=userspace.conf;load.conf"
+```
+
+One cooperative priority is left in place, and a test checks that no thread has it:
+the network stack of Zephyr 3.7 does not build with none, see `load.conf`.
+
 ## What is not covered
 
 - A subscription to reports over IP, which would take a second node to send them.
