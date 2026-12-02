@@ -12,7 +12,8 @@
  * @brief The kernel objects of the CAN transport
  *
  * Every thread, stack, queue, semaphore and mutex that the CAN transport uses is
- * defined in can_kernel_objects.c, which says why. The code that uses an object from a
+ * defined in can_kernel_objects.c, which says why. The resource pool, which it shares
+ * with the other transports, is in kernel_objects.c. The code that uses an object from a
  * pool keeps what it needs to know about it (in use or not, whose it is, ...) in an
  * array of its own, with the same index.
  */
@@ -86,16 +87,6 @@ extern struct k_msgq isotp_fast_recv_msgqs[CONFIG_ISOTP_FAST_RX_BUF_COUNT];
 #ifdef CONFIG_ISOTP_FAST_BLOCKING_RECEIVE
 /** On which the callers of isotp_fast_recv() wait for a message to start */
 extern struct k_sem isotp_fast_await_sems[CONFIG_ISOTP_FAST_RX_BUF_COUNT];
-#endif
-
-/*
- * Threads in user mode
- */
-
-#ifdef CONFIG_USERSPACE
-/** From which the kernel takes what it needs to serve the threads that wait on several
- * queues at once, when they are user threads. See can_kernel_objects.c. */
-extern struct k_heap thingset_can_resource_heap;
 #endif
 
 /*

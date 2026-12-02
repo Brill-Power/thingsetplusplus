@@ -8,7 +8,7 @@
 
 #include "isotp_fast_internal.h"
 #include "../can_kernel_objects.h"
-#include "../can_thread.h"
+#include "../../../zephyr/transport_thread.h"
 #include <canbus/can_sender.h>
 #include <assert.h>
 #include <zephyr/logging/log.h>
@@ -1103,7 +1103,7 @@ static void isotp_fast_thread_main(void *p1, void *p2, void *p3)
         int polled = k_poll(events, ARRAY_SIZE(events), next_timer_timeout());
         if (polled != 0 && polled != -EAGAIN) {
             /* neither an event nor the next timer */
-            can_thread_wait_without_poll();
+            thingset_thread_wait_without_poll();
         }
 
         /* a timeout handler asks for the state machine to run, hence first */
@@ -1143,7 +1143,7 @@ static int acquire_rx_queue(struct isotp_fast_ctx *ctx)
     k_mutex_lock(&isotp_fast_rx_queues_lock, K_FOREVER);
 
     if (!isotp_fast_thread_started) {
-        if (can_thread_start(&isotp_fast_thread, isotp_fast_thread_stack,
+        if (thingset_thread_start(&isotp_fast_thread, isotp_fast_thread_stack,
                              K_THREAD_STACK_SIZEOF(isotp_fast_thread_stack), isotp_fast_thread_main, NULL,
                              K_PRIO_PREEMPT(CONFIG_ISOTP_FAST_THREAD_PRIORITY), "isotp_fast")
             != 0) {
