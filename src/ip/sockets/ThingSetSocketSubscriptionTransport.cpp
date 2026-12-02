@@ -13,12 +13,7 @@
 #include <assert.h>
 #include <zephyr/kernel.h>
 #include <zephyr/posix/poll.h>
-
-#define SUBSCRIBE_THREAD_STACK_SIZE 1024
-#define SUBSCRIBE_THREAD_PRIORITY   2
-
-K_THREAD_STACK_DEFINE(subscribe_thread_stack, SUBSCRIBE_THREAD_STACK_SIZE);
-static struct k_thread subscribe_thread;
+#include "thingset++/internal/ip/ip_kernel_objects.h"
 #else
 #include <poll.h>
 #include <sys/socket.h>
@@ -95,8 +90,9 @@ void ThingSetSocketSubscriptionTransport::runListener(void *p1, void *, void *)
 void ThingSetSocketSubscriptionTransport::startThread()
 {
     _listenerThreadId =
-        k_thread_create(&subscribe_thread, subscribe_thread_stack, K_THREAD_STACK_SIZEOF(subscribe_thread_stack),
-                        runListener, this, NULL, NULL, SUBSCRIBE_THREAD_PRIORITY, 0, K_NO_WAIT);
+        k_thread_create(&thingset_ip_subscription_thread, thingset_ip_subscription_stack,
+                        K_THREAD_STACK_SIZEOF(thingset_ip_subscription_stack), runListener, this, NULL, NULL,
+                        THINGSET_IP_SUBSCRIPTION_THREAD_PRIORITY, 0, K_NO_WAIT);
 
 }
 #else
