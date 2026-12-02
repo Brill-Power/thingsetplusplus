@@ -17,6 +17,7 @@
 #include <thingset++/ThingSetFunction.hpp>
 #include <array>
 #include <atomic>
+#include <cstdlib>
 #include <new>
 
 LOG_MODULE_REGISTER(thingsetplusplustest, CONFIG_THINGSET_PLUS_PLUS_LOG_LEVEL);
@@ -860,6 +861,58 @@ ZTEST_USER(ZephyrReports, test_report_fails_without_acknowledgement)
 #else
     ztest_test_skip();
 #endif
+}
+
+/* A subscription keeps a decoder, from the heap, for each node that it hears from. If
+ * there is no memory for another, the node is not heard, and that is all: nothing ends,
+ * and the node is heard once there is memory again. The heap can only be used up where
+ * it has a size of its own, which it has with user mode. */
+#if defined(CONFIG_COMMON_LIBC_MALLOC_ARENA_SIZE) && CONFIG_COMMON_LIBC_MALLOC_ARENA_SIZE > 0
+#define HEAP_CAN_BE_USED_UP 1
+static void *heapBlocks[CONFIG_COMMON_LIBC_MALLOC_ARENA_SIZE / 16];
+#endif
+
+ZTEST_USER(ZephyrReports, test_report_from_node_there_is_no_memory_for)
+{
+    /* a report in one frame from a node that has not been heard before: subset 0, { 1: 2 } */
+    const uint8_t payload[] = { 0x00, 0xA1, 0x01, 0x02 };
+    const Can::CanID newNode = Can::CanID()
+                                   .setMessagePriority(Can::MessagePriority::reportLow)
+                                   .setMessageType(Can::MessageType::multiFrameReport)
+                                   .setMultiFrameMessageType(Can::MultiFrameMessageType::single)
+                                   .setSequenceNumber(0)
+                                   .setSource(0x77);
+
+#ifdef HEAP_CAN_BE_USED_UP
+    size_t blocks = 0;
+    for (size_t size : { 1024, 256, 64, 16, 8 }) {
+        while (blocks < ARRAY_SIZE(heapBlocks) && (heapBlocks[blocks] = malloc(size)) != nullptr) {
+            blocks++;
+        }
+    }
+    zassert_true(blocks < ARRAY_SIZE(heapBlocks), "the heap was not used up");
+
+    k_sem_reset(report.arrived);
+    sendRaw(newNode, payload, sizeof(payload));
+    int heard = k_sem_take(report.arrived, K_MSEC(200));
+
+    while (blocks > 0) {
+        free(heapBlocks[--blocks]);
+    }
+    zassert_not_equal(0, heard, "a report was decoded without memory for a decoder");
+#endif
+
+    k_sem_reset(report.arrived);
+    sendRaw(newNode, payload, sizeof(payload));
+    zassert_ok(k_sem_take(report.arrived, K_SECONDS(1)), "no report received from the new node");
+    zassert_equal(0x77, report.source, "report from 0x%x", report.source);
+
+    /* and from the node that was being heard all along */
+    auto server = ThingSetServerBuilder::build(canServerTransport);
+    k_sem_reset(report.arrived);
+    zassert_true(server.publish(totalVoltage));
+    zassert_ok(k_sem_take(report.arrived, K_SECONDS(1)), "no report received from the first node");
+    zassert_equal(0x01, report.source, "report from 0x%x", report.source);
 }
 
 /* Each subscription holds a hardware RX filter for good, and a controller may have as

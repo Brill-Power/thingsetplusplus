@@ -29,7 +29,7 @@ bool ThingSetSocketCanSubscriptionTransport::SocketCanSubscriptionListener::run(
         return false;
     }
     auto runner = [&]() {
-        std::map<uint8_t, StreamingCanThingSetBinaryDecoder<CanFdFrame>> decodersByNodeAddress;
+        SenderDecoders<uint8_t, StreamingCanThingSetBinaryDecoder<CanFdFrame>> decodersByNodeAddress;
         while (_run) {
             CanFdFrame frame;
             if (_socket.read(frame) > 0) {
