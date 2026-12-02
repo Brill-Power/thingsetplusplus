@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include <zephyr/ztest.h>
+#include <zephyr/sys/byteorder.h>
 #ifdef CONFIG_USERSPACE
 #include <zephyr/app_memory/app_memdomain.h>
 #endif
@@ -150,9 +151,10 @@ ThingSetZephyrCanControlSubscriptionTransport controlSubscription(clientInterfac
 K_SEM_DEFINE(reportArrived, 0, 1);
 K_SEM_DEFINE(controlArrived, 0, 1);
 #if TWO_CONTROLLERS
-/* for test_reports_that_arrive_while_subscription_is_held_off */
+/* for the tests of what arrives while the transport is held off */
 K_SEM_DEFINE(burstRequested, 0, 1);
 K_SEM_DEFINE(burstCompleted, 0, 1);
+CAN_MSGQ_DEFINE(peerFrames, 8);
 #endif
 
 struct Received
@@ -890,7 +892,7 @@ static void grantAccess(k_tid_t thread)
         &serverStarted,  &serverCompleted, &clientCompleted, &reportArrived, &controlArrived,  &lifecycleReport,
         &claimFrames,
 #if TWO_CONTROLLERS
-        &burstRequested, &burstCompleted,
+        &burstRequested, &burstCompleted, &peerFrames,
 #endif
     };
 
@@ -1021,10 +1023,17 @@ ZTEST_USER(ZephyrClientServer, test_load_takes_the_processor)
 }
 #endif // CONFIG_THINGSET_PLUS_PLUS_TEST_LOAD
 
+#if TWO_CONTROLLERS
+static void startBurstThread();
+#endif
+
 static void *testSetup(void)
 {
 #ifdef CONFIG_THINGSET_PLUS_PLUS_TEST_LOAD
     startLoad();
+#endif
+#if TWO_CONTROLLERS
+    startBurstThread();
 #endif
     runUnprivileged(bindInterfaces);
     return nullptr;
@@ -1116,21 +1125,19 @@ ZTEST_USER(ZephyrReports, test_report_from_node_there_is_no_memory_for)
 }
 
 /*
- * Reports that arrive while the thread of the subscription cannot run: something of a
- * higher priority has the processor, and the node that reports does not wait for it.
- * The frames wait in the queue of the subscription, which has room for
- * CONFIG_THINGSET_PLUS_PLUS_CAN_SUBSCRIPTION_QUEUE_DEPTH of them: a report of no more
- * frames than that is received once the thread runs again, and one of more is lost, at
- * no cost to those that follow.
- *
- * It takes a second controller to send what the first cannot keep up with. The reports
- * are encoded as a server encodes them, the frames kept and not sent, and then sent
- * from the controller of the server by a thread of the highest priority that does not
- * let go of the processor until the last of them has gone.
+ * What arrives while the threads of the transport cannot run: something of a higher
+ * priority has the processor, and the node that sends does not wait for it. It takes a
+ * second controller to send what the first cannot keep up with: a thread of the
+ * highest priority sends the frames it is given from one controller, and does not let
+ * go of the processor until the last of them has gone.
  */
 #if TWO_CONTROLLERS
 static can_frame burstFrames[24];
 static size_t burstLength;
+static const struct device *burstDevice;
+/* what the sender leaves between two frames, if the receiver asks for it */
+static unsigned int burstGapMicroseconds;
+static volatile unsigned int burstPeerFramesMeanwhile;
 static volatile bool burstFramePending;
 static volatile int burstSendError;
 static volatile int burstResult;
@@ -1178,7 +1185,7 @@ static void sendBursts(void *, void *, void *)
         for (size_t i = 0; i < burstLength && result == 0; i++) {
             burstFramePending = true;
             result = can_send(
-                serverCanDevice, &burstFrames[i], K_NO_WAIT,
+                burstDevice, &burstFrames[i], K_NO_WAIT,
                 [](const struct device *, int error, void *) {
                     burstSendError = error;
                     burstFramePending = false;
@@ -1194,9 +1201,11 @@ static void sendBursts(void *, void *, void *)
             if (result == 0) {
                 result = burstSendError;
             }
+            k_busy_wait(burstGapMicroseconds);
         }
         /* a frame has been received by the time it has been acknowledged */
         burstReportsDeliveredMeanwhile = k_sem_count_get(&reportArrived);
+        burstPeerFramesMeanwhile = k_msgq_num_used_get(&peerFrames);
         burstMicroseconds = (unsigned int)k_ticks_to_us_floor64(k_uptime_ticks() - start);
         burstResult = result;
         k_sem_give(&burstCompleted);
@@ -1205,15 +1214,30 @@ static void sendBursts(void *, void *, void *)
 
 static void startBurstThread()
 {
+    static bool started;
+    if (started) {
+        return;
+    }
+    started = true;
     k_thread_create(&burstThread, burstStack, K_THREAD_STACK_SIZEOF(burstStack), sendBursts, nullptr, nullptr, nullptr,
                     K_PRIO_PREEMPT(0), 0, K_NO_WAIT);
     k_thread_name_set(&burstThread, "burst");
 }
 
+/*
+ * Reports. The frames wait in the queue of the subscription, which has room for
+ * CONFIG_THINGSET_PLUS_PLUS_CAN_SUBSCRIPTION_QUEUE_DEPTH of them: a report of no more
+ * frames than that is received once the thread runs again, and one of more is lost, at
+ * no cost to those that follow. The reports are encoded as a server encodes them, the
+ * frames kept and not sent, and then sent from the controller of the server.
+ */
+
 /* Sends what has been recorded while the subscription cannot run, and says how many
  * frames that was */
 static size_t sendWhileSubscriptionIsHeldOff()
 {
+    burstDevice = serverCanDevice;
+    burstGapMicroseconds = 0;
     k_sem_reset(report.arrived);
     k_sem_give(&burstRequested);
     zassert_ok(k_sem_take(&burstCompleted, K_SECONDS(2)), "the frames were not sent");
@@ -1284,8 +1308,138 @@ ZTEST_USER(ZephyrReports, test_reports_that_arrive_while_subscription_is_held_of
     zassert_equal(77.5f, report.voltage);
     totalVoltage = 24.0f;
 }
+
+/*
+ * Requests. A request of more than one frame is sent in blocks, of as many frames as
+ * the receiver says it will take, with the receiver's leave before each (ISO-TP flow
+ * control). A block that arrives while the ISO-TP thread cannot run waits in the queue
+ * of the binding, which has room for CONFIG_ISOTP_FAST_RX_QUEUE_DEPTH frames: more
+ * than a block, so nothing is lost.
+ *
+ * The node that sends is played here, frame by frame, from the controller of the
+ * client: an update of the large array, as a client encodes it.
+ */
+static can_frame isotpFrame(const Can::CanID &id, const uint8_t *bytes, size_t count)
+{
+    can_frame frame = {};
+    frame.id = id;
+    frame.flags = CAN_FRAME_IDE | CAN_FRAME_FDF;
+    frame.dlc = can_bytes_to_dlc(count);
+    /* a frame is of certain lengths only: the rest is padding */
+    memset(frame.data, 0xCC, can_dlc_to_bytes(frame.dlc));
+    memcpy(frame.data, bytes, count);
+    return frame;
+}
+
+static void requestWhileIsotpIsHeldOff()
+{
+    const size_t firstFrameData = CAN_MAX_DLEN - 2;
+    const size_t nextFrameData = CAN_MAX_DLEN - 1;
+    const Can::CanID toServer = Can::CanID()
+                                    .setMessageType(Can::MessageType::requestResponse)
+                                    .setMessagePriority(Can::MessagePriority::channel)
+                                    .setTarget(0x01)
+                                    .setSource(0x66);
+    const Can::CanID fromServer = Can::CanID()
+                                      .setMessageType(Can::MessageType::requestResponse)
+                                      .setMessagePriority(Can::MessagePriority::channel)
+                                      .setTarget(0x66)
+                                      .setSource(0x01);
+
+    /* update (0x07) of the root (0x00) with { 0x400: [ 150 floats ] } */
+    static uint8_t request[8 + 5 * std::tuple_size<LargeArray>::value];
+    const uint8_t header[] = { 0x07, 0x00, 0xA1, 0x19, 0x04, 0x00, 0x98, (uint8_t)largeArray.size() };
+    size_t length = sizeof(header);
+    memcpy(request, header, sizeof(header));
+    for (size_t i = 0; i < largeArray.size(); i++) {
+        float value = 0.625f * i;
+        uint32_t bits;
+        memcpy(&bits, &value, sizeof(bits));
+        request[length++] = 0xFA;
+        sys_put_be32(bits, &request[length]);
+        length += sizeof(bits);
+    }
+
+    /* what the server sends to this node: its leave to send, and the response */
+    k_msgq_purge(&peerFrames);
+    const can_filter filter = { .id = fromServer, .mask = CAN_EXT_ID_MASK, .flags = CAN_FILTER_IDE };
+    int filterId = can_add_rx_filter_msgq(canDevice, &peerFrames, &filter);
+    zassert_true(filterId >= 0, "no filter for the test: %d", filterId);
+
+    /* the first frame says how long the message is */
+    uint8_t bytes[CAN_MAX_DLEN] = { (uint8_t)(0x10 | (length >> 8)), (uint8_t)length };
+    memcpy(&bytes[2], request, firstFrameData);
+    can_frame frame = isotpFrame(toServer, bytes, sizeof(bytes));
+    int sendResult = can_send(canDevice, &frame, K_MSEC(100), nullptr, nullptr);
+    size_t sent = firstFrameData;
+    uint8_t sequenceNumber = 1;
+    int blocks = 0;
+    const char *failure = sendResult == 0 ? nullptr : "the first frame was not sent";
+
+    while (failure == nullptr && sent < length) {
+        /* leave to send: so many frames, so far apart */
+        if (k_msgq_get(&peerFrames, &frame, K_MSEC(500)) != 0 || (frame.data[0] & 0xF0) != 0x30) {
+            failure = "no leave to send the next block";
+            break;
+        }
+        if ((frame.data[0] & 0x0F) != 0) {
+            failure = "the server would not take the message";
+            break;
+        }
+        uint8_t blockSize = frame.data[1];
+        uint8_t separation = frame.data[2];
+
+        burstLength = 0;
+        while (sent < length && (blockSize == 0 || burstLength < blockSize) && burstLength < ARRAY_SIZE(burstFrames)) {
+            size_t count = MIN(nextFrameData, length - sent);
+            bytes[0] = 0x20 | (sequenceNumber++ & 0x0F);
+            memcpy(&bytes[1], &request[sent], count);
+            burstFrames[burstLength++] = isotpFrame(toServer, bytes, 1 + count);
+            sent += count;
+        }
+        burstDevice = canDevice;
+        /* milliseconds up to 127; 0xF1 to 0xF9 are hundreds of microseconds */
+        burstGapMicroseconds = separation <= 0x7F ? separation * 1000U : (separation - 0xF0U) * 100U;
+        k_sem_give(&burstRequested);
+        if (k_sem_take(&burstCompleted, K_SECONDS(2)) != 0 || burstResult != 0) {
+            failure = "a block was not sent";
+            break;
+        }
+        if (burstPeerFramesMeanwhile != 0) {
+            failure = "the server answered while the block was being sent: ISO-TP was not held off";
+            break;
+        }
+        blocks++;
+        LOG_INF("block of %d frames sent while ISO-TP was held off for %u us", (int)burstLength, burstMicroseconds);
+    }
+
+    /* the response, in a single frame */
+    int responded = failure == nullptr ? k_msgq_get(&peerFrames, &frame, K_SECONDS(1)) : -1;
+    can_remove_rx_filter(canDevice, filterId);
+    /* The response is here before the server has been told that it went out. Let it be
+     * told: a server that is taken down in the middle of sending says so in the log. */
+    k_sleep(K_MSEC(50));
+
+    zassert_is_null(failure, "%s", failure);
+    zassert_true(blocks >= 2, "the request was sent in %d blocks, which does not test this", blocks);
+    zassert_ok(responded, "no response to the request");
+    const uint8_t *response = frame.data[0] == 0 ? &frame.data[2] : &frame.data[1];
+    zassert_equal(ThingSetStatusCode::changed, response[0], "status 0x%x", response[0]);
+    for (size_t i = 0; i < largeArray.size(); i++) {
+        zassert_equal(0.625f * i, largeArray[i], "element %d differs", (int)i);
+    }
+}
+
+ZCLIENT_SERVER_TEST(test_request_that_arrives_while_isotp_is_held_off,
+    requestWhileIsotpIsHeldOff();
+)
 #else
 ZTEST_USER(ZephyrReports, test_reports_that_arrive_while_subscription_is_held_off)
+{
+    ztest_test_skip();
+}
+
+ZTEST_USER(ZephyrClientServer, test_request_that_arrives_while_isotp_is_held_off)
 {
     ztest_test_skip();
 }
