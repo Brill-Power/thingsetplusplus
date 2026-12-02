@@ -1,0 +1,17 @@
+/*
+ * Copyright (c) 2026 Brill Power
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/* The emulated machine has no CAN controller: one that only talks to itself will do */
+/ {
+	chosen {
+		zephyr,canbus = &can_loopback0;
+	};
+
+	can_loopback0: can_loopback0 {
+		compatible = "zephyr,can-loopback";
+		status = "okay";
+	};
+};

@@ -5,6 +5,7 @@
  */
 
 #include "can_kernel_objects.h"
+#include "can_thread.h"
 #include <canbus/can_listener.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/atomic.h>
@@ -60,10 +61,15 @@ int can_listener_start(const struct device *dev, const struct can_filter *filter
             return error;
         }
 
-        k_thread_create(&can_listener_threads[i], can_listener_stacks[i],
-                        K_THREAD_STACK_SIZEOF(can_listener_stacks[i]), can_listener_main, slot, NULL,
-                        NULL, CONFIG_THINGSET_PLUS_PLUS_CAN_SUBSCRIPTION_THREAD_PRIORITY, 0, K_NO_WAIT);
-        k_thread_name_set(&can_listener_threads[i], "can_listener");
+        int error = can_thread_start(&can_listener_threads[i], can_listener_stacks[i],
+                                     K_THREAD_STACK_SIZEOF(can_listener_stacks[i]), can_listener_main, slot,
+                                     CONFIG_THINGSET_PLUS_PLUS_CAN_SUBSCRIPTION_THREAD_PRIORITY,
+                                     "can_listener");
+        if (error != 0) {
+            can_remove_rx_filter(slot->dev, slot->driver_filter_id);
+            atomic_clear(&slot->in_use);
+            return error;
+        }
         return (int)i;
     }
 

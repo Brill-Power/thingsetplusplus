@@ -38,6 +38,8 @@ typedef void (*can_receiver_callback_t)(const struct can_frame *frame, void *use
  * @retval the non-negative ID of the filter, for @ref can_receiver_remove_filter
  * @retval -ENOMEM if all the filters of the receiver are in use (see
  *         CONFIG_THINGSET_PLUS_PLUS_CAN_RECEIVER_MAX_FILTERS)
+ * @retval -EPERM if the receiver thread had yet to be started and the caller, a user
+ *         thread, is of a lower priority than it
  * @retval other The error from can_add_rx_filter_msgq(), such as -ENOSPC if the
  *         controller has no filter left.
  */
