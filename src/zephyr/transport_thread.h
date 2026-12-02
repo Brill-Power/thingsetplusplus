@@ -3,8 +3,8 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
-#ifndef THINGSET_CAN_THREAD_H_
-#define THINGSET_CAN_THREAD_H_
+#ifndef THINGSET_TRANSPORT_THREAD_H_
+#define THINGSET_TRANSPORT_THREAD_H_
 
 #include <zephyr/kernel.h>
 
@@ -13,7 +13,7 @@ extern "C" {
 #endif
 
 /**
- * Starts one of the threads of the CAN transport, in the mode of the caller.
+ * Starts one of the threads of a transport, in the mode of the caller.
  *
  * Started by a thread in supervisor mode, it is a thread in supervisor mode. Started by
  * a user thread, it is a user thread, in the memory domain of the caller and with
@@ -33,7 +33,7 @@ extern "C" {
  * @retval -EPERM if the caller is a user thread of a lower priority than the one asked
  *         for.
  */
-int can_thread_start(struct k_thread *thread, k_thread_stack_t *stack, size_t stack_size, k_thread_entry_t entry,
+int thingset_thread_start(struct k_thread *thread, k_thread_stack_t *stack, size_t stack_size, k_thread_entry_t entry,
                      void *p1, int priority, const char *name);
 
 /**
@@ -46,10 +46,10 @@ int can_thread_start(struct k_thread *thread, k_thread_stack_t *stack, size_t st
  * thread goes on doing its work, late, and does not keep every thread below it from
  * running.
  */
-void can_thread_wait_without_poll(void);
+void thingset_thread_wait_without_poll(void);
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif /* THINGSET_CAN_THREAD_H_ */
+#endif /* THINGSET_TRANSPORT_THREAD_H_ */

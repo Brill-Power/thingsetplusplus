@@ -5,7 +5,7 @@
  */
 
 #include "can_kernel_objects.h"
-#include "can_thread.h"
+#include "../../zephyr/transport_thread.h"
 #include <canbus/can_sender.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/atomic.h>
@@ -43,7 +43,7 @@ static int can_sender_start(void)
 
     k_mutex_lock(&can_sender_start_lock, K_FOREVER);
     if (!can_sender_started) {
-        error = can_thread_start(&can_sender_thread, can_sender_stack,
+        error = thingset_thread_start(&can_sender_thread, can_sender_stack,
                                  K_THREAD_STACK_SIZEOF(can_sender_stack), can_sender_main, NULL,
                                  K_PRIO_PREEMPT(CONFIG_THINGSET_PLUS_PLUS_CAN_SENDER_THREAD_PRIORITY),
                                  "can_sender");

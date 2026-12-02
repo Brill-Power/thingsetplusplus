@@ -30,6 +30,18 @@ if(ENABLE_CLIENT)
     target_sources(thingset++ PRIVATE ThingSetClient.cpp ThingSetResult.cpp)
 endif()
 
+if(ENABLE_ZEPHYR AND (ENABLE_CAN OR ENABLE_SOCKETS))
+    # What the transports share on Zephyr. Their kernel objects are built into a
+    # library of their own: an application that runs ThingSet++ in user threads gives
+    # them access to the data of the thingset++ library, and kernel objects must not be
+    # in memory that user threads can access. With them are the functions that give a
+    # thread the use of a transport, which are called in supervisor mode.
+    zephyr_library_named("thingset++_kernel")
+    target_link_libraries(thingset++_kernel PRIVATE thingset_strict_interface)
+    target_sources(thingset++_kernel PRIVATE zephyr/kernel_objects.c)
+    target_sources(thingset++ PRIVATE zephyr/transport_thread.c)
+endif()
+
 if(ENABLE_ASIO OR ENABLE_SOCKETS)
     message("ThingSet++ IP socket backend enabled")
     add_subdirectory(ip)

@@ -4,15 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#include "can_thread.h"
+#include "transport_thread.h"
 #include <zephyr/logging/log.h>
 
-LOG_MODULE_REGISTER(can_thread, CONFIG_THINGSET_PLUS_PLUS_LOG_LEVEL);
+LOG_MODULE_REGISTER(thingset_thread, CONFIG_THINGSET_PLUS_PLUS_LOG_LEVEL);
 
 /* How long a thread that cannot wait for its queues leaves them be */
 #define WITHOUT_POLL_INTERVAL K_MSEC(1)
 
-int can_thread_start(struct k_thread *thread, k_thread_stack_t *stack, size_t stack_size, k_thread_entry_t entry,
+int thingset_thread_start(struct k_thread *thread, k_thread_stack_t *stack, size_t stack_size, k_thread_entry_t entry,
                      void *p1, int priority, const char *name)
 {
     uint32_t options = 0;
@@ -34,14 +34,14 @@ int can_thread_start(struct k_thread *thread, k_thread_stack_t *stack, size_t st
     return 0;
 }
 
-void can_thread_wait_without_poll(void)
+void thingset_thread_wait_without_poll(void)
 {
     static bool reported;
 
     if (!reported) {
         reported = true;
-        LOG_ERR("A thread of the CAN transport cannot wait for its queues: it has no resource pool, "
-                "or the pool is full (see thingset_can_access.h)");
+        LOG_ERR("A thread of a transport cannot wait for what it serves: it has no resource pool, "
+                "or the pool is full");
     }
     k_sleep(WITHOUT_POLL_INTERVAL);
 }
