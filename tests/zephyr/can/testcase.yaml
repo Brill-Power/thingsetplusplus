@@ -25,6 +25,29 @@ tests:
       - EXTRA_CONF_FILE="userspace.conf;load.conf"
       - EXTRA_CFLAGS=-Werror
       - EXTRA_CXXFLAGS=-Werror
+  thingset++.ZephyrClientServer.two_controllers:
+    # On a bus between two controllers of the board, which have to be wired to each
+    # other: see two_controllers.conf.
+    platform_allow:
+      - stm32h735g_disco
+    harness: ztest
+    harness_config:
+      fixture: can_two_controllers
+    extra_args:
+      - EXTRA_CONF_FILE=two_controllers.conf
+      - EXTRA_CFLAGS=-Werror
+      - EXTRA_CXXFLAGS=-Werror
+  thingset++.ZephyrClientServer.two_controllers.userspace.load:
+    # All three at once
+    platform_allow:
+      - stm32h735g_disco
+    harness: ztest
+    harness_config:
+      fixture: can_two_controllers
+    extra_args:
+      - EXTRA_CONF_FILE="two_controllers.conf;userspace.conf;load.conf"
+      - EXTRA_CFLAGS=-Werror
+      - EXTRA_CXXFLAGS=-Werror
   thingset++.ZephyrClientServer.userspace:
     # The same tests, with everything in user mode. The native targets have none.
     filter: CONFIG_ARCH_HAS_USERSPACE

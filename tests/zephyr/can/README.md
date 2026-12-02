@@ -40,3 +40,19 @@ The controller is in loopback mode, so the node that sends is held up together w
 the node that receives: frames that arrive while the receiver cannot run are not part
 of what these tests cover.
 
+## On a bus between two controllers
+
+With `two_controllers.conf` the server is on a CAN controller of its own, wired to that
+of the client, and neither controller talks to itself: frames are acknowledged by the
+other node, and a controller hands a received frame to the first of its filters that
+matches. It needs a board with two controllers, an overlay that names the second (see
+`boards/stm32h735g_disco.overlay`, which also says what to wire), and the wiring. It can
+be combined with the other two:
+
+```
+west build -b stm32h735g_disco -- "-DEXTRA_CONF_FILE=two_controllers.conf;userspace.conf;load.conf"
+```
+
+Both nodes are on the same processor, so a thread that keeps it busy still holds up the
+node that sends together with the node that receives.
+

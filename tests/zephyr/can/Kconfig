@@ -10,4 +10,12 @@ config THINGSET_PLUS_PLUS_TEST_LOAD
 	  and the transport have to do without the processor meanwhile. See
 	  load.conf.
 
+config THINGSET_PLUS_PLUS_TEST_TWO_CONTROLLERS
+	bool "Run the tests on a bus between two CAN controllers"
+	help
+	  The server uses the controller that the devicetree names as
+	  thingset,test-canbus-server, which has to be wired to that of the
+	  client (zephyr,canbus), with the bus terminated. See
+	  two_controllers.conf.
+
 source "Kconfig.zephyr"
