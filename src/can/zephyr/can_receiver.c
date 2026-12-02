@@ -5,7 +5,7 @@
  */
 
 #include <thingset++/internal/can/can_kernel_objects.h>
-#include <thingset++/internal/can/can_thread.h>
+#include <thingset++/internal/zephyr/transport_thread.h>
 #include <canbus/can_receiver.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
@@ -44,7 +44,7 @@ static void can_receiver_main(void *p1, void *p2, void *p3)
 
     while (true) {
         if (k_poll(events, ARRAY_SIZE(events), K_FOREVER) != 0) {
-            can_thread_wait_without_poll();
+            thingset_thread_wait_without_poll();
         }
 
         for (size_t i = 0; i < ARRAY_SIZE(can_receiver_slots); i++) {
@@ -72,7 +72,7 @@ int can_receiver_add_filter(const struct device *dev, const struct can_filter *f
     k_mutex_lock(&can_receiver_lock, K_FOREVER);
 
     if (!can_receiver_started) {
-        int error = can_thread_start(&can_receiver_thread, can_receiver_stack,
+        int error = thingset_thread_start(&can_receiver_thread, can_receiver_stack,
                                      K_THREAD_STACK_SIZEOF(can_receiver_stack), can_receiver_main, NULL,
                                      K_PRIO_PREEMPT(CONFIG_THINGSET_PLUS_PLUS_CAN_RECEIVER_THREAD_PRIORITY),
                                      "can_receiver");

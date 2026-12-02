@@ -6,26 +6,16 @@
 
 /*
  * Runs in supervisor mode, even when the rest of ThingSet++ runs in user mode, so keep
- * it minimal. It checks that the thread exists, assigns it the resource pool, and grants
- * it access to the controller and to the kernel objects of the CAN transport and ISO-TP.
+ * it minimal. It gives the thread a resource pool, which fails if the thread does not
+ * exist, and grants it access to the controller and to the kernel objects of the CAN
+ * transport and ISO-TP.
  */
 
 #include <thingset++/internal/can/can_kernel_objects.h>
 #include <thingset++/internal/can/isotp_fast_kernel_objects.h>
+#include <thingset++/internal/zephyr/kernel_objects.h>
 #include <thingset++/can/zephyr/thingset_can_access.h>
 #include <zephyr/sys/util.h>
-
-#ifdef CONFIG_USERSPACE
-#include <zephyr/internal/syscall_handler.h>
-
-/* True from k_thread_create() until the thread ends */
-static bool thread_exists(k_tid_t thread)
-{
-    struct k_object *object = k_object_find(thread);
-
-    return object != NULL && (object->flags & K_OBJ_FLAG_INITIALIZED) != 0;
-}
-#endif
 
 #define GRANT_EACH(objects, thread)                                                                                    \
     for (size_t i = 0; i < ARRAY_SIZE(objects); i++) {                                                                 \
@@ -34,18 +24,10 @@ static bool thread_exists(k_tid_t thread)
 
 int thingset_can_grant_access(const struct device *can_dev, k_tid_t thread)
 {
-#ifdef CONFIG_USERSPACE
-    /* k_thread_create() replaces the thread's resource pool with its creator's, so a
-     * pool assigned before the thread exists would be silently lost. */
-    if (!thread_exists(thread)) {
-        return -ESRCH;
+    int result = thingset_thread_provide_resource_pool(thread);
+    if (result != 0) {
+        return result;
     }
-
-    /* keep a pool that the application has already assigned */
-    if (thread->resource_pool == NULL) {
-        k_thread_heap_assign(thread, &thingset_can_resource_heap);
-    }
-#endif
 
     k_object_access_grant(can_dev, thread);
 
