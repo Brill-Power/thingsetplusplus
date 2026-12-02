@@ -25,6 +25,7 @@
 // Use Zephyr Kconfig values
 #define THINGSET_PLUS_PLUS_SOCKET_SERVER_TX_BUFFER_SIZE CONFIG_THINGSET_PLUS_PLUS_SOCKET_SERVER_TX_BUFFER_SIZE
 #define THINGSET_PLUS_PLUS_SOCKET_SERVER_RX_BUFFER_SIZE CONFIG_THINGSET_PLUS_PLUS_SOCKET_SERVER_RX_BUFFER_SIZE
+#define THINGSET_PLUS_PLUS_SOCKET_SERVER_REQUEST_TIMEOUT CONFIG_THINGSET_PLUS_PLUS_SOCKET_SERVER_REQUEST_TIMEOUT
 #ifdef CONFIG_THINGSET_PLUS_PLUS_SOCKET_SERVER_KEEPALIVE
 #define THINGSET_PLUS_PLUS_SOCKET_SERVER_KEEPALIVE 1
 #define THINGSET_PLUS_PLUS_SOCKET_SERVER_KEEPALIVE_IDLE CONFIG_THINGSET_PLUS_PLUS_SOCKET_SERVER_KEEPALIVE_IDLE
@@ -41,6 +42,10 @@
 #endif
 #ifndef THINGSET_PLUS_PLUS_SOCKET_SERVER_RX_BUFFER_SIZE
 #define THINGSET_PLUS_PLUS_SOCKET_SERVER_RX_BUFFER_SIZE 1024
+#endif
+// milliseconds for a request to arrive in full
+#ifndef THINGSET_PLUS_PLUS_SOCKET_SERVER_REQUEST_TIMEOUT
+#define THINGSET_PLUS_PLUS_SOCKET_SERVER_REQUEST_TIMEOUT 1000
 #endif
 #ifndef THINGSET_PLUS_PLUS_SOCKET_SERVER_KEEPALIVE
 #define THINGSET_PLUS_PLUS_SOCKET_SERVER_KEEPALIVE 1
@@ -115,6 +120,13 @@ private:
     bool enqueuePendingSocket(int sock);
     /// Handler side - move queued sockets into free slots
     void adoptPendingSockets();
+    /// Handler side - reads what is still to come of a request, of which TCP delivers as
+    /// much at a time as it pleases. Takes the number of bytes that have been read and
+    /// returns the number there are once the request is whole, or zero if it will not
+    /// be: it did not arrive in time, it is too long, or the client has gone.
+    size_t receiveRest(int sock, size_t length);
+    /// Handler side - tells a client why its request is not handled
+    void refuse(int sock, uint8_t status);
     void releaseSlot(size_t slot);
 
 protected:

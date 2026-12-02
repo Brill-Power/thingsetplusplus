@@ -35,6 +35,7 @@ target_sources(testapp PRIVATE TestBinaryEncoder.cpp
     TestBinaryEncodingRecords.cpp
     TestBinaryDecodingRecords.cpp
     TestTextEncodingRecords.cpp
+    TestRequestFraming.cpp
     TestRequestRewriter.cpp
     TestEui.cpp
     TestClient.cpp
