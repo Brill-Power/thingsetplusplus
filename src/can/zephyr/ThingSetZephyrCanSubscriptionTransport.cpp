@@ -16,12 +16,18 @@ ThingSetZephyrCanSubscriptionTransport::ZephyrCanSubscriptionListener::ZephyrCan
 {
 }
 
+ThingSetZephyrCanSubscriptionTransport::ZephyrCanSubscriptionListener::~ZephyrCanSubscriptionListener()
+{
+    stop();
+}
+
 void ThingSetZephyrCanSubscriptionTransport::ZephyrCanSubscriptionListener::runListener()
 {
+    /* given back when the thread returns */
     std::map<uint8_t, StreamingCanThingSetBinaryDecoder<CanFrame>> decodersByNodeAddress;
-    while (true)
+    can_frame rawFrame;
+    while (nextFrame(rawFrame))
     {
-        can_frame rawFrame = nextFrame();
         CanFrame frame(rawFrame);
         handle(frame, frame.getId(), frame.getId().getSource(), decodersByNodeAddress, _callback);
     }
@@ -44,6 +50,11 @@ ThingSetZephyrCanControlSubscriptionTransport::ZephyrCanSubscriptionListener::Ze
 {
 }
 
+ThingSetZephyrCanControlSubscriptionTransport::ZephyrCanSubscriptionListener::~ZephyrCanSubscriptionListener()
+{
+    stop();
+}
+
 void ThingSetZephyrCanControlSubscriptionTransport::ZephyrCanSubscriptionListener::runListener()
 {
     const size_t MAP_HEADER_SIZE = 1;
@@ -52,9 +63,9 @@ void ThingSetZephyrCanControlSubscriptionTransport::ZephyrCanSubscriptionListene
     std::array<uint8_t, CAN_MAX_DLEN + SUBSET_SIZE + MAP_HEADER_SIZE + ITEM_ID_MAX_SIZE> buffer;
     buffer[0] = 0x0; // dummy subset
     buffer[1] = 0xA1; // map with one entry
-    while (true)
+    can_frame rawFrame;
+    while (nextFrame(rawFrame))
     {
-        can_frame rawFrame = nextFrame();
         CanFrame frame(rawFrame);
         uint16_t itemId = frame.getId().getDataId();
         size_t i = 2;
