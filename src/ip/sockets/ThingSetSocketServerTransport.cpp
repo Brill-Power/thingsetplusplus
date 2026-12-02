@@ -35,6 +35,17 @@ static struct k_thread handlerThread;
 
 namespace ThingSet::Ip::Sockets {
 
+/// @brief Whether an error says that there is nothing to be had for now. There are two
+/// names for it, which are one number on some systems and two on others.
+static bool wouldBlock(int error)
+{
+#if EAGAIN == EWOULDBLOCK
+    return error == EAGAIN;
+#else
+    return error == EAGAIN || error == EWOULDBLOCK;
+#endif
+}
+
 #if THINGSET_PLUS_PLUS_SOCKET_SERVER_KEEPALIVE
 static void configureKeepAlive(int sock)
 {
@@ -186,7 +197,7 @@ void _ThingSetSocketServerTransport::runAcceptor()
 
         int client_sock = accept(_listenSocketHandle, (sockaddr *)&clientAddr, &clientAddrLen);
         if (client_sock < 0) {
-            if (errno != EAGAIN && errno != EWOULDBLOCK) {
+            if (!wouldBlock(errno)) {
                 LOG_ERROR("Accept failed: %d", errno);
             }
             continue;
@@ -308,7 +319,7 @@ void _ThingSetSocketServerTransport::runHandler()
                 int rxLen = recv(clientSocketHandle, _rxBuf, sizeof(_rxBuf), 0);
 
                 if (rxLen < 0) {
-                    if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                    if (wouldBlock(errno)) {
                         continue;
                     }
                     LOG_ERROR("Receive error on socket %d: %d; closing", clientSocketHandle, errno);
