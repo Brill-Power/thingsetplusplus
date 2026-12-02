@@ -45,7 +45,8 @@
  * thread and the thread of a subscription on a socket each, with poll(): the kernel
  * works on a copy of the sockets that are waited on. It does the same with the value of
  * an option that is set on a socket, which is an integer when a server is told to
- * listen. */
+ * listen. While the handler thread waits for the rest of a request, on the socket of
+ * that one client, it does not wait on all of them: that takes no more. */
 #ifdef CONFIG_THINGSET_PLUS_PLUS_BACKEND_SOCKET
 #define IP_SIZE                                                                                                        \
     (COPY_SIZE(THINGSET_IP_SERVER_MAX_CLIENTS * THINGSET_IP_POLL_ENTRY_SIZE)                                           \
