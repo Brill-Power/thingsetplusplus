@@ -88,8 +88,22 @@ static void listen(int id, void *)
     }
 }
 
-static void onMessage(net_buf *, int, isotp_fast_addr, void *)
-{}
+/* A context keeps the address of its options, and the ISO-TP thread reads them: they
+ * have to be where that thread can, which the stack of the test's thread is not. */
+static const isotp_fast_opts isotpOptions = {
+    .bs = 0,
+    .stmin = 0,
+    .flags = 0,
+    .addressing_mode = ISOTP_FAST_ADDRESSING_MODE_FIXED,
+    .rx_mask = 0,
+};
+
+static void onMessage(net_buf *, int, isotp_fast_addr address, void *)
+{
+    receivedId = address.ext_id;
+    ranInUserMode = k_is_user_context();
+    k_sem_give(&transportThreadRan);
+}
 
 static void onMessageError(int8_t, isotp_fast_addr, void *)
 {}
@@ -113,13 +127,28 @@ static void *setup(void)
  * what the start-up code of an application does for its ThingSet thread. */
 static void grantAccess(void *)
 {
-    thingset_can_grant_access(canDevice, k_current_get());
+    zassert_ok(thingset_can_grant_access(canDevice, k_current_get()));
     k_object_access_grant(&transportThreadRan, k_current_get());
 
     k_sem_reset(&transportThreadRan);
     ranInUserMode = false;
     receivedId = 0;
     sendResult = -1;
+}
+
+/*
+ * A thread that the kernel has yet to set up cannot be given anything that lasts: the
+ * kernel would overwrite it when it does set the thread up. The call is to say so.
+ * This is what an application gets that makes the call too early, for instance from an
+ * initialisation function for a thread defined with K_THREAD_DEFINE.
+ */
+
+/* a kernel object, hence not among the globals that go into the partition; never started */
+static __noinit struct k_thread threadNotCreated;
+
+ZTEST(ZephyrUserspaceCanPriority, test_refused_for_thread_that_does_not_exist)
+{
+    zassert_equal(-ESRCH, thingset_can_grant_access(canDevice, &threadNotCreated));
 }
 
 /*
@@ -148,9 +177,7 @@ ZTEST_USER(ZephyrUserspaceCanPriority, test_refused_to_thread_of_lower_priority)
     static isotp_fast_ctx context;
     isotp_fast_addr address = {};
     address.ext_id = 0x18DA0102;
-    isotp_fast_opts options = {};
-    options.addressing_mode = ISOTP_FAST_ADDRESSING_MODE_FIXED;
-    zassert_equal(ISOTP_N_ERROR, isotp_fast_bind(&context, canDevice, address, &options, onMessage, nullptr,
+    zassert_equal(ISOTP_N_ERROR, isotp_fast_bind(&context, canDevice, address, &isotpOptions, onMessage, nullptr,
                                                  onMessageError, onMessageSent));
 
     /* what an application sees of it */
@@ -179,6 +206,50 @@ ZTEST_USER(ZephyrUserspaceCanThreads, test_sender_thread)
 
     /* the form that waits for the frame */
     zassert_ok(can_sender_send(canDevice, &frame, K_SECONDS(1)));
+}
+
+ZTEST_USER(ZephyrUserspaceCanThreads, test_receiver_thread)
+{
+    zassert_true(k_is_user_context());
+
+    can_filter filter = testFilter();
+    int id = can_receiver_add_filter(canDevice, &filter, onReceived, nullptr);
+    zassert_true(id >= 0, "no filter: %d", id);
+
+    can_frame frame = testFrame();
+    zassert_ok(can_sender_send(canDevice, &frame, K_SECONDS(1)));
+    zassert_ok(k_sem_take(&transportThreadRan, K_SECONDS(1)), "frame not received");
+    zassert_equal(TEST_FRAME_ID, receivedId);
+    zassert_true(ranInUserMode, "receiver thread is not a user thread");
+
+    can_receiver_remove_filter(id);
+}
+
+/* A message from one node to another, both of them this one */
+ZTEST_USER(ZephyrUserspaceCanThreads, test_isotp_thread)
+{
+    zassert_true(k_is_user_context());
+
+    static isotp_fast_ctx node1;
+    static isotp_fast_ctx node2;
+    isotp_fast_addr toNode1 = {};
+    toNode1.ext_id = 0x18DA0102;
+    isotp_fast_addr toNode2 = {};
+    toNode2.ext_id = 0x18DA0201;
+
+    zassert_ok(
+        isotp_fast_bind(&node1, canDevice, toNode1, &isotpOptions, onMessage, nullptr, onMessageError, onMessageSent));
+    zassert_ok(
+        isotp_fast_bind(&node2, canDevice, toNode2, &isotpOptions, onMessage, nullptr, onMessageError, onMessageSent));
+
+    static const uint8_t message[] = { 0x01, 0x02, 0x03 };
+    zassert_ok(isotp_fast_send(&node1, message, sizeof(message), toNode2, nullptr));
+    zassert_ok(k_sem_take(&transportThreadRan, K_SECONDS(1)), "message not received");
+    zassert_equal(toNode2.ext_id, receivedId);
+    zassert_true(ranInUserMode, "ISO-TP thread is not a user thread");
+
+    zassert_ok(isotp_fast_unbind(&node1));
+    zassert_ok(isotp_fast_unbind(&node2));
 }
 
 /* A listener's thread ends when the listener is stopped, and is started again for the

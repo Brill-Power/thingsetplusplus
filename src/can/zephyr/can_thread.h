@@ -36,6 +36,18 @@ extern "C" {
 int can_thread_start(struct k_thread *thread, k_thread_stack_t *stack, size_t stack_size, k_thread_entry_t entry,
                      void *p1, int priority, const char *name);
 
+/**
+ * For a thread of the transport whose k_poll() call has failed, to call before it looks
+ * at its queues regardless.
+ *
+ * The kernel can only serve a user thread that waits on several queues at once from the
+ * resource pool of the thread (see thingset_can_access.h). If there is none, or it is
+ * full, the call fails at once. This reports it, once, and waits a moment, so that the
+ * thread goes on doing its work, late, and does not keep every thread below it from
+ * running.
+ */
+void can_thread_wait_without_poll(void);
+
 #ifdef __cplusplus
 }
 #endif

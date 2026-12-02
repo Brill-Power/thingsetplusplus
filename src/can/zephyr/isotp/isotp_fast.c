@@ -1135,7 +1135,11 @@ static void isotp_fast_thread_main(void *p1, void *p2, void *p3)
     k_poll_event_init(work_event, K_POLL_TYPE_SEM_AVAILABLE, K_POLL_MODE_NOTIFY_ONLY, &isotp_fast_work_sem);
 
     while (true) {
-        k_poll(events, ARRAY_SIZE(events), next_timer_timeout());
+        int polled = k_poll(events, ARRAY_SIZE(events), next_timer_timeout());
+        if (polled != 0 && polled != -EAGAIN) {
+            /* neither an event nor the next timer */
+            can_thread_wait_without_poll();
+        }
 
         /* a timeout handler asks for the state machine to run, hence first */
         run_expired_timers();
