@@ -123,6 +123,12 @@ ThingSetUserFunction<0x1100, 0x0, "xIsUserContext", int> isUserContext([]() { re
 using LargeArray = std::array<float, 150>;
 ThingSetReadWriteProperty<LargeArray> largeArray { 0x400, 0, "largeArray" };
 
+/* Not as big: a report that carries it is of fewer frames than a subscription can keep
+ * waiting (CONFIG_THINGSET_PLUS_PLUS_CAN_SUBSCRIPTION_QUEUE_DEPTH), where one that
+ * carries the large array is of more. */
+using MediumArray = std::array<float, 100>;
+ThingSetReadWriteProperty<MediumArray> mediumArray { 0x401, 0, "mediumArray" };
+
 #ifdef CONFIG_ARCH_POSIX
 #define TEST_THREAD_STACK_SIZE CONFIG_ARCH_POSIX_RECOMMENDED_STACK_SIZE
 #else
@@ -143,6 +149,11 @@ ThingSetZephyrCanControlSubscriptionTransport controlSubscription(clientInterfac
 
 K_SEM_DEFINE(reportArrived, 0, 1);
 K_SEM_DEFINE(controlArrived, 0, 1);
+#if TWO_CONTROLLERS
+/* for test_reports_that_arrive_while_subscription_is_held_off */
+K_SEM_DEFINE(burstRequested, 0, 1);
+K_SEM_DEFINE(burstCompleted, 0, 1);
+#endif
 
 struct Received
 {
@@ -154,6 +165,8 @@ struct Received
     float voltage;
     bool hasArray;
     LargeArray array;
+    bool hasMediumArray;
+    MediumArray mediumArray;
 };
 
 static Received report = { .arrived = &reportArrived };
@@ -168,6 +181,7 @@ static void receive(Received &received, const Can::CanID &sender, ThingSetBinary
     received.source = sender.getSource();
     received.hasVoltage = false;
     received.hasArray = false;
+    received.hasMediumArray = false;
     received.decoded = decoder.decode(&subset) && decoder.decodeMap<uint16_t>([&](uint16_t &id) {
         if (id == 0x300) {
             received.hasVoltage = true;
@@ -176,6 +190,10 @@ static void receive(Received &received, const Can::CanID &sender, ThingSetBinary
         if (id == 0x400) {
             received.hasArray = true;
             return decoder.decode(&received.array);
+        }
+        if (id == 0x401) {
+            received.hasMediumArray = true;
+            return decoder.decode(&received.mediumArray);
         }
         return false;
     });
@@ -871,6 +889,9 @@ static void grantAccess(k_tid_t thread)
         &serverThread,   serverStack,      &clientThread,   clientStack,     &otherNodeThread, otherNodeStack,
         &serverStarted,  &serverCompleted, &clientCompleted, &reportArrived, &controlArrived,  &lifecycleReport,
         &claimFrames,
+#if TWO_CONTROLLERS
+        &burstRequested, &burstCompleted,
+#endif
     };
 
     zassert_ok(thingset_can_grant_access(canDevice, thread));
@@ -1094,6 +1115,182 @@ ZTEST_USER(ZephyrReports, test_report_from_node_there_is_no_memory_for)
     zassert_equal(0x01, report.source, "report from 0x%x", report.source);
 }
 
+/*
+ * Reports that arrive while the thread of the subscription cannot run: something of a
+ * higher priority has the processor, and the node that reports does not wait for it.
+ * The frames wait in the queue of the subscription, which has room for
+ * CONFIG_THINGSET_PLUS_PLUS_CAN_SUBSCRIPTION_QUEUE_DEPTH of them: a report of no more
+ * frames than that is received once the thread runs again, and one of more is lost, at
+ * no cost to those that follow.
+ *
+ * It takes a second controller to send what the first cannot keep up with. The reports
+ * are encoded as a server encodes them, the frames kept and not sent, and then sent
+ * from the controller of the server by a thread of the highest priority that does not
+ * let go of the processor until the last of them has gone.
+ */
+#if TWO_CONTROLLERS
+static can_frame burstFrames[24];
+static size_t burstLength;
+static volatile bool burstFramePending;
+static volatile int burstSendError;
+static volatile int burstResult;
+static volatile unsigned int burstReportsDeliveredMeanwhile;
+static volatile unsigned int burstMicroseconds;
+
+/* Keeps the frames of what is published, as coming from another node */
+class RecordingServerTransport : public ThingSetZephyrCanServerTransport
+{
+public:
+    using ThingSetZephyrCanServerTransport::ThingSetZephyrCanServerTransport;
+
+protected:
+    bool doPublish(const Can::CanID &id, uint8_t *buffer, size_t length) override
+    {
+        if (burstLength >= ARRAY_SIZE(burstFrames) || length > CAN_MAX_DLEN) {
+            return false;
+        }
+        Can::CanID fromOtherNode(id);
+        fromOtherNode.setSource(0x66);
+        CanFrame frame(fromOtherNode);
+        memcpy(frame.getData(), buffer, length);
+        frame.setLength(length);
+        frame.setFd(true);
+        burstFrames[burstLength++] = *frame.getFrame();
+        return true;
+    }
+};
+
+static std::array<uint8_t, 64> recordingRxBuffer;
+static std::array<uint8_t, 1024> recordingTxBuffer;
+static RecordingServerTransport recordingTransport(serverInterface, recordingRxBuffer, recordingTxBuffer);
+
+/* In supervisor mode, at the highest priority; started by the setup of the suite */
+static __noinit k_thread burstThread;
+K_THREAD_STACK_DEFINE(burstStack, 1024);
+
+static void sendBursts(void *, void *, void *)
+{
+    while (true) {
+        k_sem_take(&burstRequested, K_FOREVER);
+
+        int result = 0;
+        int64_t start = k_uptime_ticks();
+        for (size_t i = 0; i < burstLength && result == 0; i++) {
+            burstFramePending = true;
+            result = can_send(
+                serverCanDevice, &burstFrames[i], K_NO_WAIT,
+                [](const struct device *, int error, void *) {
+                    burstSendError = error;
+                    burstFramePending = false;
+                },
+                nullptr);
+            /* not a wait that lets another thread run; 20 ms is far longer than a frame takes */
+            for (int waited = 0; result == 0 && burstFramePending; waited += 20) {
+                if (waited > 20000) {
+                    result = -ETIMEDOUT;
+                }
+                k_busy_wait(20);
+            }
+            if (result == 0) {
+                result = burstSendError;
+            }
+        }
+        /* a frame has been received by the time it has been acknowledged */
+        burstReportsDeliveredMeanwhile = k_sem_count_get(&reportArrived);
+        burstMicroseconds = (unsigned int)k_ticks_to_us_floor64(k_uptime_ticks() - start);
+        burstResult = result;
+        k_sem_give(&burstCompleted);
+    }
+}
+
+static void startBurstThread()
+{
+    k_thread_create(&burstThread, burstStack, K_THREAD_STACK_SIZEOF(burstStack), sendBursts, nullptr, nullptr, nullptr,
+                    K_PRIO_PREEMPT(0), 0, K_NO_WAIT);
+    k_thread_name_set(&burstThread, "burst");
+}
+
+/* Sends what has been recorded while the subscription cannot run, and says how many
+ * frames that was */
+static size_t sendWhileSubscriptionIsHeldOff()
+{
+    k_sem_reset(report.arrived);
+    k_sem_give(&burstRequested);
+    zassert_ok(k_sem_take(&burstCompleted, K_SECONDS(2)), "the frames were not sent");
+    zassert_ok(burstResult, "frame not sent: %d", burstResult);
+    zassert_equal(0, burstReportsDeliveredMeanwhile, "the subscription ran while the frames were being sent");
+    return burstLength;
+}
+
+ZTEST_USER(ZephyrReports, test_reports_that_arrive_while_subscription_is_held_off)
+{
+    auto recorder = ThingSetServerBuilder::build(recordingTransport);
+    const size_t room = CONFIG_THINGSET_PLUS_PLUS_CAN_SUBSCRIPTION_QUEUE_DEPTH;
+
+    /* a report that the queue has room for */
+    for (size_t i = 0; i < mediumArray.size(); i++) {
+        mediumArray[i] = 0.75f * i;
+    }
+    burstLength = 0;
+    zassert_true(recorder.publish(mediumArray));
+    zassert_true(burstLength > 1 && burstLength <= room, "a report of %d frames does not test this", (int)burstLength);
+    size_t frames = sendWhileSubscriptionIsHeldOff();
+    zassert_ok(k_sem_take(report.arrived, K_SECONDS(1)), "report of %d frames not received", (int)frames);
+    LOG_INF("report of %d frames received after its subscription was held off for %u us", (int)frames,
+            burstMicroseconds);
+    zassert_true(report.decoded);
+    zassert_equal(0x66, report.source, "report from 0x%x", report.source);
+    zassert_true(report.hasMediumArray);
+    for (size_t i = 0; i < report.mediumArray.size(); i++) {
+        zassert_equal(0.75f * i, report.mediumArray[i], "element %d differs", (int)i);
+    }
+
+    /* one that fills it, if the large array makes such a report */
+    for (size_t i = 0; i < largeArray.size(); i++) {
+        largeArray[i] = 0.375f * i;
+    }
+    burstLength = 0;
+    zassert_true(recorder.publish(largeArray));
+    if (burstLength == room) {
+        frames = sendWhileSubscriptionIsHeldOff();
+        zassert_ok(k_sem_take(report.arrived, K_SECONDS(1)), "report of %d frames not received", (int)frames);
+        LOG_INF("report of %d frames received after its subscription was held off for %u us", (int)frames,
+                burstMicroseconds);
+        zassert_true(report.decoded);
+        zassert_true(report.hasArray);
+        for (size_t i = 0; i < report.array.size(); i++) {
+            zassert_equal(0.375f * i, report.array[i], "element %d differs", (int)i);
+        }
+    }
+
+    /* one that it has no room for: lost, and nothing is made of what did get through */
+    burstLength = 0;
+    zassert_true(recorder.publish(largeArray, mediumArray));
+    zassert_true(burstLength > room, "a report of %d frames does not test this", (int)burstLength);
+    frames = sendWhileSubscriptionIsHeldOff();
+    zassert_not_equal(0, k_sem_take(report.arrived, K_MSEC(300)), "report of %d frames received whole", (int)frames);
+    LOG_INF("report of %d frames lost, held off for %u us: %d is all that its subscription keeps", (int)frames,
+            burstMicroseconds, (int)room);
+
+    /* and the next from the same node is received as if nothing had happened */
+    totalVoltage = 77.5f;
+    burstLength = 0;
+    zassert_true(recorder.publish(totalVoltage));
+    sendWhileSubscriptionIsHeldOff();
+    zassert_ok(k_sem_take(report.arrived, K_SECONDS(1)), "no report received after the one that was lost");
+    zassert_true(report.decoded);
+    zassert_equal(0x66, report.source, "report from 0x%x", report.source);
+    zassert_true(report.hasVoltage);
+    zassert_equal(77.5f, report.voltage);
+    totalVoltage = 24.0f;
+}
+#else
+ZTEST_USER(ZephyrReports, test_reports_that_arrive_while_subscription_is_held_off)
+{
+    ztest_test_skip();
+}
+#endif // TWO_CONTROLLERS
+
 /* Each subscription holds a hardware RX filter for good, and a controller may have as
  * few as eight (STM32H7 FDCAN, extended IDs), which the interfaces, the server and the
  * client tests above already need. Hence a suite of their own: suites run in
@@ -1106,6 +1303,9 @@ static void subscribe()
 
 static void *reportsSetup(void)
 {
+#if TWO_CONTROLLERS
+    startBurstThread();
+#endif
     runUnprivileged(subscribe);
     return nullptr;
 }
