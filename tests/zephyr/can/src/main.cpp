@@ -4,7 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include <zephyr/ztest.h>
+#ifdef CONFIG_USERSPACE
+#include <zephyr/app_memory/app_memdomain.h>
+#endif
 
+#include <thingset++/can/zephyr/thingset_can_access.h>
 #include <thingset++/can/zephyr/ThingSetZephyrCanClientTransport.hpp>
 #include <thingset++/can/zephyr/ThingSetZephyrCanServerTransport.hpp>
 #include <thingset++/can/zephyr/ThingSetZephyrCanSubscriptionTransport.hpp>
@@ -13,6 +17,7 @@
 #include <thingset++/ThingSetFunction.hpp>
 #include <array>
 #include <atomic>
+#include <new>
 
 LOG_MODULE_REGISTER(thingsetplusplustest, CONFIG_THINGSET_PLUS_PLUS_LOG_LEVEL);
 
@@ -20,6 +25,61 @@ using namespace ThingSet::Can::Zephyr;
 using namespace ThingSet;
 
 static const struct device *canDevice = DEVICE_DT_GET(DT_CHOSEN(zephyr_canbus));
+
+/*
+ * With CONFIG_USERSPACE the tests, the threads they start and the threads of the
+ * transport all run in user mode. That asks three things of this file, none of which
+ * does any harm without it:
+ *
+ * - Its globals and those of ThingSet++ are in a partition that the threads can reach
+ *   (see CMakeLists.txt). Its kernel objects must not be: the kernel ignores one that it
+ *   finds there. They are defined with the macros that place them elsewhere, or with
+ *   __noinit.
+ * - A thread has to be given access to the kernel objects that it uses, in supervisor
+ *   mode: grantAccess().
+ * - A thread cannot reach the stack of another. What a thread of the transport is handed
+ *   (a transport, a server, a buffer to send from) cannot be a local variable of the
+ *   thread that hands it over: Shared and Local below.
+ */
+#ifdef CONFIG_USERSPACE
+K_APPMEM_PARTITION_DEFINE(thingset_partition);
+#endif
+
+/// @brief Room for an object among the globals.
+template <typename T> struct Shared
+{
+    alignas(T) unsigned char storage[sizeof(T)];
+};
+
+/// @brief An object with the lifetime of a local variable, but in room that is not on
+/// the stack. The factory returns the object, which is constructed in place.
+template <typename T> class Local
+{
+    T *_object;
+
+public:
+    template <typename Factory>
+    Local(Shared<T> &room, Factory &&factory) : _object(new (room.storage) T(factory()))
+    {}
+
+    ~Local()
+    {
+        _object->~T();
+    }
+
+    Local(const Local &) = delete;
+    Local &operator=(const Local &) = delete;
+
+    T &operator*()
+    {
+        return *_object;
+    }
+
+    T *operator->()
+    {
+        return _object;
+    }
+};
 
 std::array<uint8_t, 1024> serverRxBuffer;
 std::array<uint8_t, 1024> serverTxBuffer;
@@ -36,6 +96,12 @@ ThingSetReadWriteProperty<uint32_t, Subset::persisted> identifier { 0x20, 0, "id
 
 ThingSetUserFunction<0x1000, 0x0, "xAddNumber", int, int, int> doSomething([](auto x, auto y) { return x + y; });
 
+/* Reports the mode of the thread that handles the request */
+ThingSetUserFunction<0x1100, 0x0, "xIsUserContext", int> isUserContext([]() { return k_is_user_context() ? 1 : 0; });
+
+/* With CONFIG_USERSPACE, nothing that the tests or the transport run is in supervisor mode */
+#define EXPECT_USER_MODE IS_ENABLED(CONFIG_USERSPACE)
+
 /* Big enough that a message carrying it does not fit in a single ISO-TP frame, nor
  * in a single flow-control block (8 consecutive frames of at most 63 bytes): 150
  * floats encode to 750 bytes, i.e. a first frame and 12 consecutive frames. */
@@ -48,10 +114,10 @@ ThingSetReadWriteProperty<LargeArray> largeArray { 0x400, 0, "largeArray" };
 #define TEST_THREAD_STACK_SIZE 8192
 #endif
 
-k_thread serverThread;
+static __noinit k_thread serverThread;
 K_THREAD_STACK_DEFINE(serverStack, TEST_THREAD_STACK_SIZE);
 
-k_thread clientThread;
+static __noinit k_thread clientThread;
 K_THREAD_STACK_DEFINE(clientStack, TEST_THREAD_STACK_SIZE);
 
 /* Reports and control messages are received on the same (loopback) bus that they are
@@ -60,10 +126,14 @@ K_THREAD_STACK_DEFINE(clientStack, TEST_THREAD_STACK_SIZE);
 ThingSetZephyrCanSubscriptionTransport reportSubscription(clientInterface);
 ThingSetZephyrCanControlSubscriptionTransport controlSubscription(clientInterface);
 
+K_SEM_DEFINE(reportArrived, 0, 1);
+K_SEM_DEFINE(controlArrived, 0, 1);
+
 struct Received
 {
-    k_sem arrived;
+    k_sem *arrived;
     uint8_t source;
+    bool inUserMode;
     bool decoded;
     bool hasVoltage;
     float voltage;
@@ -71,14 +141,15 @@ struct Received
     LargeArray array;
 };
 
-static Received report;
-static Received control;
+static Received report = { .arrived = &reportArrived };
+static Received control = { .arrived = &controlArrived };
 
 /* Decodes into the Received rather than, as ThingSetListener does, into the node
  * with the reported ID: on a single node that is the very property being published. */
 static void receive(Received &received, const Can::CanID &sender, ThingSetBinaryDecoder &decoder)
 {
     uint16_t subset;
+    received.inUserMode = k_is_user_context();
     received.source = sender.getSource();
     received.hasVoltage = false;
     received.hasArray = false;
@@ -93,26 +164,32 @@ static void receive(Received &received, const Can::CanID &sender, ThingSetBinary
         }
         return false;
     });
-    k_sem_give(&received.arrived);
+    k_sem_give(received.arrived);
 }
 
-k_sem serverStarted;
-k_sem serverCompleted;
-k_sem clientCompleted;
+K_SEM_DEFINE(serverStarted, 0, 1);
+K_SEM_DEFINE(serverCompleted, 0, 1);
+K_SEM_DEFINE(clientCompleted, 0, 1);
+
+using Server = decltype(ThingSetServerBuilder::build(canServerTransport));
 
 static void runServer(void *, void *, void *)
 {
     LOG_INF("Server starting up");
-    auto server = ThingSetServerBuilder::build(canServerTransport);
-    server.listen();
+    /* requests are handled by the ISO-TP thread */
+    static Shared<Server> room;
+    Local<Server> server(room, [] { return ThingSetServerBuilder::build(canServerTransport); });
+    server->listen();
     k_sem_give(&serverStarted);
     k_sem_take(&clientCompleted, K_FOREVER);
     LOG_INF("Server shutting down");
     k_sem_give(&serverCompleted);
 }
 
+/* Without CONFIG_USERSPACE the options have no effect */
 #define CREATE_AND_RUN(thread, stack, function) \
-    k_thread_create(&thread, stack, K_THREAD_STACK_SIZEOF(stack), function, NULL, NULL, NULL, 2, 0, K_NO_WAIT);
+    k_thread_create(&thread, stack, K_THREAD_STACK_SIZEOF(stack), function, NULL, NULL, NULL, 2, \
+                    K_USER | K_INHERIT_PERMS, K_NO_WAIT);
 
 static k_tid_t createAndRunServer()
 {
@@ -127,11 +204,11 @@ static k_tid_t createAndRunClient(k_thread_entry_t runner)
 // name needs to be this to make stupid twister check pass
 // variadic so test bodies may contain top-level commas (e.g. template args)
 #define ZCLIENT_SERVER_TEST(test_name, ...) \
-ZTEST(ZephyrClientServer, test_name) \
+ZTEST_USER(ZephyrClientServer, test_name) \
 { \
-    k_sem_init(&serverStarted, 0, 1); \
-    k_sem_init(&serverCompleted, 0, 1); \
-    k_sem_init(&clientCompleted, 0, 1); \
+    k_sem_reset(&serverStarted); \
+    k_sem_reset(&serverCompleted); \
+    k_sem_reset(&clientCompleted); \
 \
     createAndRunServer(); \
 \
@@ -140,8 +217,9 @@ ZTEST(ZephyrClientServer, test_name) \
     createAndRunClient([](auto, auto, auto) \
     { \
         LOG_INF("Creating client"); \
-        std::array<uint8_t, 1024> localRxBuffer; \
-        std::array<uint8_t, 1024> localTxBuffer; \
+        /* a request of more than one frame is sent from here by the ISO-TP thread */ \
+        static std::array<uint8_t, 1024> localRxBuffer; \
+        static std::array<uint8_t, 1024> localTxBuffer; \
         ThingSetClient client(canClientTransport, localRxBuffer, localTxBuffer); \
         zassert_true(client.connect()); \
         LOG_INF("Client connected"); \
@@ -172,6 +250,16 @@ ZCLIENT_SERVER_TEST(test_exec_function,
     LOG_INF("result.code: 0x%x", result.code());
     zassert_equal(ThingSetStatusCode::changed, result.code());
     zassert_equal(5, value);
+)
+
+/* The client makes its requests, and the server handles them, in user mode if there is
+ * one: the server's part is done by the ISO-TP thread. */
+ZCLIENT_SERVER_TEST(test_mode_of_client_and_server,
+    zassert_equal(EXPECT_USER_MODE, k_is_user_context(), "client thread");
+    int handledInUserMode;
+    auto result = client.exec(0x1100, &handledInUserMode);
+    zassert_true(result.success());
+    zassert_equal(EXPECT_USER_MODE, handledInUserMode, "thread that handled the request");
 )
 
 ZCLIENT_SERVER_TEST(test_update,
@@ -222,15 +310,16 @@ ZCLIENT_SERVER_TEST(test_update_multi_frame_request,
 )
 
 /* A report that fits in one frame of the multi-frame report protocol */
-ZTEST(ZephyrReports, test_report_round_trip)
+ZTEST_USER(ZephyrReports, test_report_round_trip)
 {
     auto server = ThingSetServerBuilder::build(canServerTransport);
     for (int round = 0; round < 5; round++) {
         totalVoltage = 30.5f + round;
-        k_sem_reset(&report.arrived);
+        k_sem_reset(report.arrived);
         zassert_true(server.publish(totalVoltage));
-        zassert_ok(k_sem_take(&report.arrived, K_SECONDS(1)), "round %d: no report received", round);
+        zassert_ok(k_sem_take(report.arrived, K_SECONDS(1)), "round %d: no report received", round);
         zassert_true(report.decoded);
+        zassert_equal(EXPECT_USER_MODE, report.inUserMode, "thread of the subscription");
         zassert_equal(0x01, report.source, "report from 0x%x", report.source);
         zassert_true(report.hasVoltage);
         zassert_false(report.hasArray);
@@ -240,7 +329,7 @@ ZTEST(ZephyrReports, test_report_round_trip)
 }
 
 /* A report that is spread over many frames and reassembled by the subscriber */
-ZTEST(ZephyrReports, test_report_multi_frame_round_trip)
+ZTEST_USER(ZephyrReports, test_report_multi_frame_round_trip)
 {
     auto server = ThingSetServerBuilder::build(canServerTransport);
     for (int round = 0; round < 5; round++) {
@@ -248,10 +337,10 @@ ZTEST(ZephyrReports, test_report_multi_frame_round_trip)
             largeArray[i] = 0.125f * i + round;
         }
         totalVoltage = 40.0f + round;
-        k_sem_reset(&report.arrived);
+        k_sem_reset(report.arrived);
         int64_t start = k_uptime_get();
         zassert_true(server.publish(largeArray, totalVoltage));
-        zassert_ok(k_sem_take(&report.arrived, K_SECONDS(2)), "round %d: no report received", round);
+        zassert_ok(k_sem_take(report.arrived, K_SECONDS(2)), "round %d: no report received", round);
         LOG_INF("round %d: report received after %d ms", round, (int)(k_uptime_get() - start));
         zassert_true(report.decoded);
         zassert_equal(0x01, report.source, "report from 0x%x", report.source);
@@ -266,14 +355,15 @@ ZTEST(ZephyrReports, test_report_multi_frame_round_trip)
 }
 
 /* A control message (single-frame report) */
-ZTEST(ZephyrReports, test_control_round_trip)
+ZTEST_USER(ZephyrReports, test_control_round_trip)
 {
     for (int round = 0; round < 5; round++) {
         totalVoltage = 50.25f + round;
-        k_sem_reset(&control.arrived);
+        k_sem_reset(control.arrived);
         zassert_true(canServerTransport.sendControl(totalVoltage));
-        zassert_ok(k_sem_take(&control.arrived, K_SECONDS(1)), "round %d: no control message received", round);
+        zassert_ok(k_sem_take(control.arrived, K_SECONDS(1)), "round %d: no control message received", round);
         zassert_true(control.decoded);
+        zassert_equal(EXPECT_USER_MODE, control.inUserMode, "thread of the subscription");
         zassert_equal(0x01, control.source, "control message from 0x%x", control.source);
         zassert_true(control.hasVoltage);
         zassert_equal(50.25f + round, control.voltage);
@@ -293,9 +383,12 @@ static std::array<uint8_t, 1024> unansweredClientTx;
 ZCLIENT_SERVER_TEST(test_multi_frame_request_to_absent_node,
     LargeArray values {};
     for (int round = 0; round < 6; round++) {
-        ThingSetZephyrCanClientTransport absentTransport(clientInterface, 0x55, unansweredTransportRx,
-                                                         unansweredTransportTx);
-        ThingSetClient absentClient(absentTransport, unansweredClientRx, unansweredClientTx);
+        static Shared<ThingSetZephyrCanClientTransport> room;
+        Local<ThingSetZephyrCanClientTransport> absentTransport(room, [] {
+            return ThingSetZephyrCanClientTransport(clientInterface, 0x55, unansweredTransportRx,
+                                                    unansweredTransportTx);
+        });
+        ThingSetClient absentClient(*absentTransport, unansweredClientRx, unansweredClientTx);
         zassert_true(absentClient.connect());
         int64_t start = k_uptime_get();
         auto absentResult = absentClient.update(0x400, values);
@@ -367,7 +460,7 @@ ZCLIENT_SERVER_TEST(test_requests_without_acknowledgement,
     zassert_true(updated.success(), "multi-frame exchange must work again once the bus is back");
 )
 #else
-ZTEST(ZephyrClientServer, test_requests_without_acknowledgement)
+ZTEST_USER(ZephyrClientServer, test_requests_without_acknowledgement)
 {
     ztest_test_skip();
 }
@@ -406,7 +499,7 @@ static int claimFramesFilterId = -1;
 static uint8_t latecomerAddress = Can::CanID::broadcastAddress;
 
 /* A node that asks whether our address is free is told that it is not */
-ZTEST(ZephyrClientServer, test_address_is_defended)
+ZTEST_USER(ZephyrClientServer, test_address_is_defended)
 {
     int filterId = claimFramesFilterId;
     zassert_true(filterId >= 0, "no filter for the test: %d", filterId);
@@ -431,14 +524,16 @@ ZTEST(ZephyrClientServer, test_address_is_defended)
 /* The claims of other nodes are passed on to whoever asked to hear of them */
 static std::atomic<int> claimsHeard;
 static std::atomic<int> claimHeardFrom;
+static std::atomic<bool> claimHeardInUserMode;
 
-ZTEST(ZephyrClientServer, test_address_claims_are_reported)
+ZTEST_USER(ZephyrClientServer, test_address_claims_are_reported)
 {
     claimsHeard = 0;
     claimHeardFrom = 0;
     auto heard = [](const uint8_t *eui, uint8_t address) {
         if (memcmp(eui, otherEui, sizeof(otherEui)) == 0) {
             claimHeardFrom = address;
+            claimHeardInUserMode = k_is_user_context();
             claimsHeard++;
         }
     };
@@ -455,12 +550,13 @@ ZTEST(ZephyrClientServer, test_address_claims_are_reported)
 
     zassert_true(claimsHeard > 0, "the claim of another node was not reported");
     zassert_equal(0x44, claimHeardFrom.load());
+    zassert_equal(EXPECT_USER_MODE, claimHeardInUserMode.load(), "receiver thread");
 }
 
 /* An interface that wants an address which another node holds takes another. It is the
  * setup that binds it, while another node keeps claiming 0x30: see testSetup. */
 K_THREAD_STACK_DEFINE(otherNodeStack, 2048);
-static k_thread otherNodeThread;
+static __noinit k_thread otherNodeThread;
 static std::atomic<bool> otherNodeStop;
 
 static void bindLatecomer()
@@ -474,19 +570,21 @@ static void bindLatecomer()
                 k_sleep(K_MSEC(50));
             }
         },
-        nullptr, nullptr, nullptr, 2, 0, K_NO_WAIT);
+        nullptr, nullptr, nullptr, 2, K_USER | K_INHERIT_PERMS, K_NO_WAIT);
 
     {
-        ThingSetZephyrCanInterface latecomer(canDevice);
-        if (latecomer.bind(0x30)) {
-            latecomerAddress = latecomer.getNodeAddress();
+        /* the claims it hears are handed to it by the receiver thread */
+        static Shared<ThingSetZephyrCanInterface> room;
+        Local<ThingSetZephyrCanInterface> latecomer(room, [] { return ThingSetZephyrCanInterface(canDevice); });
+        if (latecomer->bind(0x30)) {
+            latecomerAddress = latecomer->getNodeAddress();
         }
     }
     otherNodeStop = true;
     k_thread_join(&otherNodeThread, K_FOREVER);
 }
 
-ZTEST(ZephyrClientServer, test_address_conflict)
+ZTEST_USER(ZephyrClientServer, test_address_conflict)
 {
     LOG_INF("latecomer bound to 0x%x", latecomerAddress);
     zassert_not_equal(Can::CanID::broadcastAddress, latecomerAddress, "did not bind at all");
@@ -495,19 +593,22 @@ ZTEST(ZephyrClientServer, test_address_conflict)
 
 /* A subscription can be given up: its thread ends and what it used is free for the
  * next one. More rounds than there are subscriptions to be had at once. */
-static k_sem lifecycleReport;
+K_SEM_DEFINE(lifecycleReport, 0, 1);
 
-ZTEST(ZephyrClientServer, test_subscription_lifecycle)
+ZTEST_USER(ZephyrClientServer, test_subscription_lifecycle)
 {
     auto server = ThingSetServerBuilder::build(canServerTransport);
-    k_sem_init(&lifecycleReport, 0, 1);
+    k_sem_reset(&lifecycleReport);
 
     for (int round = 0; round < CONFIG_THINGSET_PLUS_PLUS_CAN_MAX_SUBSCRIPTIONS + 2; round++) {
         bool subscribed;
         int arrived;
         {
-            ThingSetZephyrCanSubscriptionTransport subscription(clientInterface);
-            subscribed = subscription.subscribe([](auto &, auto &) { k_sem_give(&lifecycleReport); });
+            /* it is the subscription's own thread that listens */
+            static Shared<ThingSetZephyrCanSubscriptionTransport> room;
+            Local<ThingSetZephyrCanSubscriptionTransport> subscription(
+                room, [] { return ThingSetZephyrCanSubscriptionTransport(clientInterface); });
+            subscribed = subscription->subscribe([](auto &, auto &) { k_sem_give(&lifecycleReport); });
             k_sem_reset(&lifecycleReport);
             totalVoltage = 70.0f + round;
             bool published = subscribed && server.publish(totalVoltage);
@@ -531,13 +632,15 @@ ZTEST(ZephyrClientServer, test_subscription_lifecycle)
  * and the final exchange proves the shared client still works. */
 ZCLIENT_SERVER_TEST(test_client_lifecycle_absent_node,
     for (int i = 0; i < 6; i++) {
-        std::array<uint8_t, 64> transportRx;
-        std::array<uint8_t, 64> transportTx;
-        std::array<uint8_t, 64> absentClientRx;
-        std::array<uint8_t, 64> absentClientTx;
-        ThingSetZephyrCanClientTransport absentTransport(clientInterface, 0x55, transportRx,
-                                                         transportTx);
-        ThingSetClient absentClient(absentTransport, absentClientRx, absentClientTx);
+        static std::array<uint8_t, 64> transportRx;
+        static std::array<uint8_t, 64> transportTx;
+        static std::array<uint8_t, 64> absentClientRx;
+        static std::array<uint8_t, 64> absentClientTx;
+        static Shared<ThingSetZephyrCanClientTransport> room;
+        Local<ThingSetZephyrCanClientTransport> absentTransport(room, [] {
+            return ThingSetZephyrCanClientTransport(clientInterface, 0x55, transportRx, transportTx);
+        });
+        ThingSetClient absentClient(*absentTransport, absentClientRx, absentClientTx);
         zassert_true(absentClient.connect());
         int sum;
         auto absentResult = absentClient.exec(0x1000, &sum, 1, 2);
@@ -556,13 +659,15 @@ ZCLIENT_SERVER_TEST(test_client_lifecycle_absent_node,
  * A client bound to a silent peer must not observe responses addressed to
  * another client. */
 ZCLIENT_SERVER_TEST(test_no_response_crosstalk_between_clients,
-    std::array<uint8_t, 64> transportRx;
-    std::array<uint8_t, 64> transportTx;
-    std::array<uint8_t, 64> silentClientRx;
-    std::array<uint8_t, 64> silentClientTx;
-    ThingSetZephyrCanClientTransport silentTransport(clientInterface, 0x55, transportRx,
-                                                     transportTx);
-    ThingSetClient silentClient(silentTransport, silentClientRx, silentClientTx);
+    static std::array<uint8_t, 64> transportRx;
+    static std::array<uint8_t, 64> transportTx;
+    static std::array<uint8_t, 64> silentClientRx;
+    static std::array<uint8_t, 64> silentClientTx;
+    static Shared<ThingSetZephyrCanClientTransport> room;
+    Local<ThingSetZephyrCanClientTransport> silentTransport(room, [] {
+        return ThingSetZephyrCanClientTransport(clientInterface, 0x55, transportRx, transportTx);
+    });
+    ThingSetClient silentClient(*silentTransport, silentClientRx, silentClientTx);
     zassert_true(silentClient.connect());
 
     /* a full exchange with the real server crosses the bus */
@@ -584,7 +689,7 @@ ZCLIENT_SERVER_TEST(test_no_response_crosstalk_between_clients,
  * bind and every subsequent exchange timed out. Exhaust the controller's RX
  * filters and check that connect() now fails -- and recovers once filters
  * are freed. */
-ZTEST(ZephyrClientServer, test_connect_fails_when_filters_exhausted)
+ZTEST_USER(ZephyrClientServer, test_connect_fails_when_filters_exhausted)
 {
     struct can_filter filter = {
         .id = 0x100,
@@ -595,8 +700,8 @@ ZTEST(ZephyrClientServer, test_connect_fails_when_filters_exhausted)
     int count = 0;
 
     while (count < (int)ARRAY_SIZE(filterIds)) {
-        int id = can_add_rx_filter(
-            canDevice, [](const struct device *, struct can_frame *, void *) {}, nullptr, &filter);
+        /* nothing is sent that passes them: the queue is only what a filter has to have */
+        int id = can_add_rx_filter_msgq(canDevice, &claimFrames, &filter);
         if (id < 0) {
             break;
         }
@@ -604,19 +709,71 @@ ZTEST(ZephyrClientServer, test_connect_fails_when_filters_exhausted)
     }
     zassert_true(count < (int)ARRAY_SIZE(filterIds), "expected to exhaust CAN RX filters");
 
-    std::array<uint8_t, 64> rxBuffer;
-    std::array<uint8_t, 64> txBuffer;
-    ThingSetZephyrCanClientTransport transport(clientInterface, 0x01, rxBuffer, txBuffer);
-    zassert_false(transport.connect(), "connect() must fail with no free RX filters");
+    static std::array<uint8_t, 64> rxBuffer;
+    static std::array<uint8_t, 64> txBuffer;
+    static Shared<ThingSetZephyrCanClientTransport> room;
+    Local<ThingSetZephyrCanClientTransport> transport(
+        room, [] { return ThingSetZephyrCanClientTransport(clientInterface, 0x01, rxBuffer, txBuffer); });
+    zassert_false(transport->connect(), "connect() must fail with no free RX filters");
 
     for (int i = 0; i < count; i++) {
         can_remove_rx_filter(canDevice, filterIds[i]);
     }
 
-    zassert_true(transport.connect(), "connect() must succeed again once filters are free");
+    zassert_true(transport->connect(), "connect() must succeed again once filters are free");
 }
 
-static void *testSetup(void)
+/* Gives a thread access to the kernel objects that the tests and the transport use.
+ * Runs in supervisor mode. */
+static void grantAccess(k_tid_t thread)
+{
+    const void *const objects[] = {
+        &serverThread,   serverStack,      &clientThread,   clientStack,     &otherNodeThread, otherNodeStack,
+        &serverStarted,  &serverCompleted, &clientCompleted, &reportArrived, &controlArrived,  &lifecycleReport,
+        &claimFrames,
+    };
+
+    zassert_ok(thingset_can_grant_access(canDevice, thread));
+    for (size_t i = 0; i < ARRAY_SIZE(objects); i++) {
+        k_object_access_grant(objects[i], thread);
+    }
+}
+
+/* Before each test, in the thread of the test, which is yet to leave supervisor mode */
+static void grantAccessToTest(void *)
+{
+    grantAccess(k_current_get());
+}
+
+/*
+ * The transport starts its threads when it is first used, in the mode of the thread
+ * that uses it. The setup functions of the suites are called in supervisor mode, so
+ * they hand what they have to do to a thread that is not, as an application does:
+ * create the thread, give it access, start it.
+ */
+static __noinit k_thread setupThread;
+K_THREAD_STACK_DEFINE(setupStack, TEST_THREAD_STACK_SIZE);
+
+static void runUnprivileged(void (*function)())
+{
+#ifdef CONFIG_USERSPACE
+    static bool partitionAdded;
+    if (!partitionAdded) {
+        zassert_ok(k_mem_domain_add_partition(&k_mem_domain_default, &thingset_partition));
+        partitionAdded = true;
+    }
+#endif
+
+    k_thread_create(
+        &setupThread, setupStack, K_THREAD_STACK_SIZEOF(setupStack),
+        [](void *entry, void *, void *) { ((void (*)())entry)(); }, (void *)function, nullptr, nullptr, 2, K_USER,
+        K_FOREVER);
+    grantAccess(&setupThread);
+    k_thread_start(&setupThread);
+    k_thread_join(&setupThread, K_FOREVER);
+}
+
+static void bindInterfaces()
 {
     // Not allowed until interface is bound to address
     zassert_false(clientInterface.claimAddress());
@@ -637,15 +794,19 @@ static void *testSetup(void)
     // Now we should be able to do this multiple times
     zassert_true(clientInterface.claimAddress());
     zassert_true(clientInterface.claimAddress());
+}
 
+static void *testSetup(void)
+{
+    runUnprivileged(bindInterfaces);
     return nullptr;
 }
 
-ZTEST_SUITE(ZephyrClientServer, NULL, testSetup, NULL, NULL, NULL);
+ZTEST_SUITE(ZephyrClientServer, NULL, testSetup, grantAccessToTest, NULL, NULL);
 
 /* Publishing on a bus where nothing is acknowledged must fail, after the time allowed
  * for a report frame, rather than block. More reports than can wait at once. */
-ZTEST(ZephyrReports, test_report_fails_without_acknowledgement)
+ZTEST_USER(ZephyrReports, test_report_fails_without_acknowledgement)
 {
 #if HAS_REAL_CONTROLLER
     auto server = ThingSetServerBuilder::build(canServerTransport);
@@ -663,10 +824,10 @@ ZTEST(ZephyrReports, test_report_fails_without_acknowledgement)
 
     returnToLoopback();
 
-    k_sem_reset(&report.arrived);
+    k_sem_reset(report.arrived);
     totalVoltage = 61.5f;
     zassert_true(server.publish(totalVoltage), "publish must work again once the bus is back");
-    zassert_ok(k_sem_take(&report.arrived, K_SECONDS(1)));
+    zassert_ok(k_sem_take(report.arrived, K_SECONDS(1)));
     zassert_equal(61.5f, report.voltage);
     totalVoltage = 24.0f;
 #else
@@ -678,13 +839,16 @@ ZTEST(ZephyrReports, test_report_fails_without_acknowledgement)
  * few as eight (STM32H7 FDCAN, extended IDs), which the interfaces, the server and the
  * client tests above already need. Hence a suite of their own: suites run in
  * alphabetical order, so this one subscribes after the client transports have gone. */
-static void *reportsSetup(void)
+static void subscribe()
 {
-    k_sem_init(&report.arrived, 0, 1);
-    k_sem_init(&control.arrived, 0, 1);
     zassert_true(reportSubscription.subscribe([](auto &sender, auto &decoder) { receive(report, sender, decoder); }));
     zassert_true(controlSubscription.subscribe([](auto &sender, auto &decoder) { receive(control, sender, decoder); }));
+}
+
+static void *reportsSetup(void)
+{
+    runUnprivileged(subscribe);
     return nullptr;
 }
 
-ZTEST_SUITE(ZephyrReports, NULL, reportsSetup, NULL, NULL, NULL);
+ZTEST_SUITE(ZephyrReports, NULL, reportsSetup, grantAccessToTest, NULL, NULL);

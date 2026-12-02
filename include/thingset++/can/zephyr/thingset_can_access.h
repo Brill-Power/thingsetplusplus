@@ -32,6 +32,14 @@
  *   CONFIG_THINGSET_PLUS_PLUS_CAN_RECEIVER_THREAD_PRIORITY,
  *   CONFIG_THINGSET_PLUS_PLUS_CAN_SUBSCRIPTION_THREAD_PRIORITY and
  *   CONFIG_ISOTP_FAST_THREAD_PRIORITY). If it is not, the calls fail.
+ * - A user thread cannot reach the stack of another. Whatever a thread of the transport
+ *   is handed must therefore not be a local variable of the thread that hands it over:
+ *   interfaces, transports and servers, the buffers they are given, the buffers that
+ *   requests are sent from, and the options given to isotp_fast_bind(). Globals of the
+ *   application will do, if they are in a partition of the memory domain.
+ * - Subscriptions keep a decoder for each node that they hear from, which comes from
+ *   the C++ heap. With user mode the C library's heap can be much smaller than without
+ *   (see CONFIG_COMMON_LIBC_MALLOC_ARENA_SIZE).
  */
 
 #include <zephyr/device.h>
