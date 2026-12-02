@@ -73,13 +73,12 @@ static void onReceived(const can_frame *frame, void *)
 
 static void listen(int id, void *)
 {
-    while (true) {
-        can_frame frame;
-        if (can_listener_receive(id, &frame, K_FOREVER) == 0) {
-            receivedId = frame.id;
-            ranInUserMode = k_is_user_context();
-            k_sem_give(&transportThreadRan);
-        }
+    can_frame frame;
+    /* until the listener is stopped */
+    while (can_listener_receive(id, &frame, K_FOREVER) == 0) {
+        receivedId = frame.id;
+        ranInUserMode = k_is_user_context();
+        k_sem_give(&transportThreadRan);
     }
 }
 

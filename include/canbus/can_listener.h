@@ -22,7 +22,8 @@ extern "C" {
 
 /**
  * What the thread of a listener runs. Expected to call @ref can_listener_receive in a
- * loop, and not to return.
+ * loop, and to return when that returns -ECANCELED: the listener is being stopped, and
+ * @ref can_listener_stop waits for the thread to have returned.
  *
  * @param id The ID of the listener.
  * @param user_data As passed to @ref can_listener_start.
@@ -53,12 +54,18 @@ int can_listener_start(const struct device *dev, const struct can_filter *filter
  *
  * @retval 0 if a frame was received
  * @retval -EAGAIN if none arrived in time
+ * @retval -ECANCELED if the listener is being stopped: the thread is to return from its
+ *         entry function
  */
 int can_listener_receive(int id, struct can_frame *frame, k_timeout_t timeout);
 
 /**
- * Removes the filter of a listener and ends its thread, wherever that has got to. Must
- * not be called from the thread itself.
+ * Removes the filter of a listener, has its thread return from its entry function, and
+ * waits for it to have done so. The thread finishes what it is doing with a frame
+ * first, so the caller must not hold anything that this needs.
+ *
+ * Called from the thread of the listener itself, which cannot be waited for, it ends
+ * the thread on the spot and does not return; the listener is then not available again.
  *
  * @param id The ID of the listener. A negative one is ignored.
  */

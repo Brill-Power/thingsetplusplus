@@ -34,7 +34,7 @@ protected:
 
         ~_ZephyrCanSubscriptionListener()
         {
-            can_listener_stop(_listenerId);
+            stop();
         }
 
         bool run(std::function<void(const CanID &, ThingSetBinaryDecoder &)> callback)
@@ -51,6 +51,8 @@ protected:
                 LOG_ERROR("Failed to start listening: %d", result);
                 return false;
             }
+            /* known here even if the thread has yet to run */
+            _listenerId = result;
             return true;
         }
 
@@ -58,12 +60,21 @@ protected:
         virtual void runListener() = 0;
         virtual const CanID &getCanIdForFilter() const = 0;
 
-        /// @brief Waits for the next frame. To be called by the listener thread.
-        can_frame nextFrame()
+        /// @brief Waits for the next frame. For the listener's thread.
+        /// @return False if there will be none: the listener is being stopped, and the
+        /// thread is to return.
+        bool nextFrame(can_frame &frame)
         {
-            can_frame frame;
-            can_listener_receive(_listenerId, &frame, K_FOREVER);
-            return frame;
+            return can_listener_receive(_listenerId, &frame, K_FOREVER) == 0;
+        }
+
+        /// @brief Has the thread return, and waits for it. To be called by the
+        /// destructor of a derived class, whose members the thread uses: they are
+        /// gone by the time the destructor of this class is called.
+        void stop()
+        {
+            can_listener_stop(_listenerId);
+            _listenerId = -1;
         }
 
     private:
@@ -95,6 +106,7 @@ private:
     {
     public:
         ZephyrCanSubscriptionListener(const device *const canDevice);
+        ~ZephyrCanSubscriptionListener();
 
     protected:
         void runListener() override;
@@ -116,6 +128,7 @@ private:
     {
     public:
         ZephyrCanSubscriptionListener(const device *const canDevice);
+        ~ZephyrCanSubscriptionListener();
 
     protected:
         void runListener() override;
