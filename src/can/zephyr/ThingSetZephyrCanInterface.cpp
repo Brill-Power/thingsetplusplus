@@ -167,19 +167,21 @@ bool ThingSetZephyrCanInterface::bind(uint8_t nodeAddress)
         _claimFilterId = addFilter(CanID().setTarget(CanID::broadcastAddress).setBridge(0), onAddressClaimReceived);
         int anyDiscoverFilterId = addFilter(CanID().setSource(CanID::anonymousAddress), onAnyAddressDiscoverReceived);
 
-        /* A user thread of too low a priority cannot start the threads of the transport
-         * (see thingset_can_access.h), and trying again does not help. */
+        /* Gives back what has been taken, so that bind can be called again */
         auto abandon = [&](const char *what, int error) {
             LOG_ERROR("Failed to %s: %d", what, error);
             can_receiver_remove_filter(_claimFilterId);
             can_receiver_remove_filter(anyDiscoverFilterId);
             _claimFilterId = -1;
-            /* so that bind can be called again */
             _nodeAddress = CanID::broadcastAddress;
             return false;
         };
-        if (_claimFilterId == -EPERM || anyDiscoverFilterId == -EPERM) {
-            return abandon("add address claim filters", -EPERM);
+        /* Without the filters the claims of other nodes would go unheard, and an address
+         * that one of them holds be claimed all the same. There may be none left to be
+         * had; or the thread of the receiver cannot be started by this thread (see
+         * thingset_can_access.h). */
+        if (_claimFilterId < 0 || anyDiscoverFilterId < 0) {
+            return abandon("add address claim filters", _claimFilterId < 0 ? _claimFilterId : anyDiscoverFilterId);
         }
 
         CanFrame txFrame;
@@ -197,6 +199,8 @@ bool ThingSetZephyrCanInterface::bind(uint8_t nodeAddress)
                    .setFd(true);
             int err = can_sender_submit(_canDevice, txFrame.getFrame(), nullptr, nullptr);
             if (err == -EPERM) {
+                /* the thread of the sender cannot be started by this thread: trying again
+                 * does not help */
                 return abandon("send address discovery frame", err);
             }
             if (err != 0) {
@@ -234,12 +238,15 @@ bool ThingSetZephyrCanInterface::bind(uint8_t nodeAddress)
         }
 
         can_receiver_remove_filter(anyDiscoverFilterId);
+        anyDiscoverFilterId = -1;
 
         _discoverFilterId =
             addFilter(CanID().setSource(CanID::anonymousAddress).setTarget(_nodeAddress), onAddressDiscoverReceived);
         if (_discoverFilterId < 0) {
-            LOG_ERROR("Failed to add address discovery filter: %d", _discoverFilterId);
-            return false;
+            /* the address has been claimed, but cannot be defended */
+            int error = _discoverFilterId;
+            _discoverFilterId = -1;
+            return abandon("add address discovery filter", error);
         }
 
         LOG_INFO("CAN device %s bound to address 0x%x", _canDevice->name, _nodeAddress);
