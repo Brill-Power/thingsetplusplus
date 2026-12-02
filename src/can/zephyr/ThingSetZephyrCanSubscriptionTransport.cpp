@@ -24,7 +24,7 @@ ThingSetZephyrCanSubscriptionTransport::ZephyrCanSubscriptionListener::~ZephyrCa
 void ThingSetZephyrCanSubscriptionTransport::ZephyrCanSubscriptionListener::runListener()
 {
     /* given back when the thread returns */
-    std::map<uint8_t, StreamingCanThingSetBinaryDecoder<CanFrame>> decodersByNodeAddress;
+    SenderDecoders<uint8_t, StreamingCanThingSetBinaryDecoder<CanFrame>> decodersByNodeAddress;
     can_frame rawFrame;
     while (nextFrame(rawFrame))
     {
