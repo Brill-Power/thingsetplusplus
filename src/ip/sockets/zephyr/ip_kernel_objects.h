@@ -26,6 +26,12 @@ extern "C" {
  * Server
  */
 
+/** How many clients a server takes at once (THINGSET_SERVER_MAX_CLIENTS, for C) */
+#define THINGSET_IP_SERVER_MAX_CLIENTS 8
+/** The size of what poll() is given for a socket (struct zsock_pollfd, without the
+ * header that declares it) */
+#define THINGSET_IP_POLL_ENTRY_SIZE 8
+
 /** Takes the connections of new clients */
 extern struct k_thread thingset_ip_accept_thread;
 K_THREAD_STACK_DECLARE(thingset_ip_accept_stack, CONFIG_THINGSET_PLUS_PLUS_SOCKET_ACCEPT_THREAD_STACK_SIZE);

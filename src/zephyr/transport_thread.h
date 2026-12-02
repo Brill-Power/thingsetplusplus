@@ -34,7 +34,17 @@ extern "C" {
  *         for.
  */
 int thingset_thread_start(struct k_thread *thread, k_thread_stack_t *stack, size_t stack_size, k_thread_entry_t entry,
-                     void *p1, int priority, const char *name);
+                          void *p1, int priority, const char *name);
+
+/**
+ * Whether the caller may start a thread of a priority: any, if it is in supervisor
+ * mode; if it is a user thread, none higher than its own. For a transport that has to
+ * know before it does what it could not undo. Says why not in the log.
+ *
+ * @param priority The priority of the thread.
+ * @param name The name of the thread.
+ */
+bool thingset_thread_may_start(int priority, const char *name);
 
 /**
  * For a thread of the transport whose k_poll() call has failed, to call before it looks

@@ -19,7 +19,13 @@
  */
 
 #include <zephyr/kernel.h>
+
+/* Zephyr's network headers are not written to the warning set of the tests */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wtype-limits"
+#pragma GCC diagnostic ignored "-Wshadow"
 #include <zephyr/net/net_if.h>
+#pragma GCC diagnostic pop
 
 #ifdef __cplusplus
 extern "C" {
