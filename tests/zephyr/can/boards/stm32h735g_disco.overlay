@@ -1,0 +1,18 @@
+/*
+ * Copyright (c) 2026 Brill Power
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
+ * For the tests on a bus between two controllers (two_controllers.conf): the server is
+ * on FDCAN2 and the client on FDCAN1, which is the board's zephyr,canbus.
+ *
+ * Wire CN18 (FDCAN1) to CN17 (FDCAN2), pin 1 to pin 1 (CANH) and pin 2 to pin 2 (CANL),
+ * and fit JP6 and JP5, which terminate the bus at each end.
+ */
+/ {
+	chosen {
+		thingset,test-canbus-server = &fdcan2;
+	};
+};

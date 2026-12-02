@@ -28,6 +28,20 @@ using namespace ThingSet;
 static const struct device *canDevice = DEVICE_DT_GET(DT_CHOSEN(zephyr_canbus));
 
 /*
+ * The server is on the same controller as the client, which talks to itself; or, with
+ * CONFIG_THINGSET_PLUS_PLUS_TEST_TWO_CONTROLLERS, on one of its own that is wired to
+ * that of the client (see two_controllers.conf). The tests play other nodes from the
+ * controller of the client, unless the client is to hear them.
+ */
+#ifdef CONFIG_THINGSET_PLUS_PLUS_TEST_TWO_CONTROLLERS
+#define TWO_CONTROLLERS 1
+static const struct device *serverCanDevice = DEVICE_DT_GET(DT_CHOSEN(thingset_test_canbus_server));
+#else
+#define TWO_CONTROLLERS 0
+static const struct device *serverCanDevice = DEVICE_DT_GET(DT_CHOSEN(zephyr_canbus));
+#endif
+
+/*
  * With CONFIG_USERSPACE the tests, the threads they start and the threads of the
  * transport all run in user mode. That asks three things of this file, none of which
  * does any harm without it:
@@ -86,7 +100,7 @@ std::array<uint8_t, 1024> serverRxBuffer;
 std::array<uint8_t, 1024> serverTxBuffer;
 std::array<uint8_t, 1024> clientRxBuffer;
 std::array<uint8_t, 1024> clientTxBuffer;
-ThingSetZephyrCanInterface serverInterface(canDevice);
+ThingSetZephyrCanInterface serverInterface(serverCanDevice);
 ThingSetZephyrCanInterface clientInterface(canDevice);
 ThingSetZephyrCanServerTransport canServerTransport(serverInterface, serverRxBuffer, serverTxBuffer);
 ThingSetZephyrCanClientTransport canClientTransport(clientInterface, 0x01, clientRxBuffer, clientTxBuffer);
@@ -121,7 +135,7 @@ K_THREAD_STACK_DEFINE(serverStack, TEST_THREAD_STACK_SIZE);
 static __noinit k_thread clientThread;
 K_THREAD_STACK_DEFINE(clientStack, TEST_THREAD_STACK_SIZE);
 
-/* Reports and control messages are received on the same (loopback) bus that they are
+/* Reports and control messages are received on the same bus that they are
  * sent on. The subscriptions are made once, in the setup of the ZephyrReports suite:
  * their listener threads run for as long as the transports exist. */
 ThingSetZephyrCanSubscriptionTransport reportSubscription(clientInterface);
@@ -409,23 +423,42 @@ ZCLIENT_SERVER_TEST(test_multi_frame_request_to_absent_node,
  * that can be taken out of loopback mode, with nothing else connected to it. */
 #define HAS_REAL_CONTROLLER (!DT_NODE_HAS_COMPAT(DT_CHOSEN(zephyr_canbus), zephyr_can_loopback))
 
-#if HAS_REAL_CONTROLLER
-/* Normal mode with no other node: a frame is retransmitted for ever */
-static void leaveLoopback()
+/* Puts the controllers on the bus: by itself and talking to itself, or with the other */
+static void startBus()
 {
-    zassert_ok(can_stop(canDevice));
-    zassert_ok(can_set_mode(canDevice, CAN_MODE_FD));
+    can_mode_t mode = TWO_CONTROLLERS ? CAN_MODE_FD : (CAN_MODE_LOOPBACK | CAN_MODE_FD);
+
+    zassert_ok(can_set_mode(canDevice, mode));
     zassert_ok(can_start(canDevice));
+    if (TWO_CONTROLLERS) {
+        zassert_ok(can_set_mode(serverCanDevice, mode));
+        zassert_ok(can_start(serverCanDevice));
+    }
 }
 
-static void returnToLoopback()
+#if HAS_REAL_CONTROLLER
+/* Leaves a controller with nobody to acknowledge what it sends: a frame is retransmitted
+ * for ever. By itself, it stops talking to itself; with another, the other is stopped. */
+static void leaveUnacknowledged(const struct device *sender)
+{
+    if (TWO_CONTROLLERS) {
+        zassert_ok(can_stop(sender == canDevice ? serverCanDevice : canDevice));
+    }
+    else {
+        zassert_ok(can_stop(canDevice));
+        zassert_ok(can_set_mode(canDevice, CAN_MODE_FD));
+        zassert_ok(can_start(canDevice));
+    }
+}
+
+static void restoreBus()
 {
     /* stopping fails the frame that is stuck; those waiting behind it then fail at
      * once, which they are given the time to do before the controller is restarted */
-    zassert_ok(can_stop(canDevice));
+    (void)can_stop(canDevice);
+    (void)can_stop(serverCanDevice);
     k_sleep(K_MSEC(100));
-    zassert_ok(can_set_mode(canDevice, CAN_MODE_LOOPBACK | CAN_MODE_FD));
-    zassert_ok(can_start(canDevice));
+    startBus();
 }
 
 /* Requests on a bus where nothing is acknowledged must fail rather than hang, and must
@@ -433,7 +466,7 @@ static void returnToLoopback()
  * multi-frame requests time out waiting for flow control while their first frame is
  * still waiting to go out; there are more of them than there are send contexts. */
 ZCLIENT_SERVER_TEST(test_requests_without_acknowledgement,
-    leaveLoopback();
+    leaveUnacknowledged(canDevice);
 
     int value;
     int64_t start = k_uptime_get();
@@ -449,7 +482,7 @@ ZCLIENT_SERVER_TEST(test_requests_without_acknowledgement,
         zassert_false(unsent.success(), "update must not succeed on a dead bus");
     }
 
-    returnToLoopback();
+    restoreBus();
 
     auto result = client.exec(0x1000, &value, 2, 3);
     zassert_true(result.success(), "exchange must work again once the bus is back");
@@ -471,7 +504,7 @@ ZTEST_USER(ZephyrClientServer, test_requests_without_acknowledgement)
  * from ours, or its claims are taken for our own and ignored. */
 static const uint8_t otherEui[8] = { 0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02, 0x03, 0x04 };
 
-static void sendRaw(const Can::CanID &id, const uint8_t *data, uint8_t length)
+static void sendRawOn(const struct device *device, const Can::CanID &id, const uint8_t *data, uint8_t length)
 {
     can_frame frame = {};
     frame.id = id;
@@ -480,7 +513,12 @@ static void sendRaw(const Can::CanID &id, const uint8_t *data, uint8_t length)
     if (length > 0) {
         memcpy(frame.data, data, length);
     }
-    zassert_ok(can_send(canDevice, &frame, K_MSEC(100), nullptr, nullptr));
+    zassert_ok(can_send(device, &frame, K_MSEC(100), nullptr, nullptr));
+}
+
+static void sendRaw(const Can::CanID &id, const uint8_t *data, uint8_t length)
+{
+    sendRawOn(canDevice, id, data, length);
 }
 
 static Can::CanID claimOf(uint8_t address)
@@ -574,9 +612,10 @@ static void bindLatecomer()
         nullptr, nullptr, nullptr, 2, K_USER | K_INHERIT_PERMS, K_NO_WAIT);
 
     {
-        /* the claims it hears are handed to it by the receiver thread */
+        /* the claims it hears are handed to it by the receiver thread; it hears those of
+         * the other node, which are sent from the controller of the client */
         static Shared<ThingSetZephyrCanInterface> room;
-        Local<ThingSetZephyrCanInterface> latecomer(room, [] { return ThingSetZephyrCanInterface(canDevice); });
+        Local<ThingSetZephyrCanInterface> latecomer(room, [] { return ThingSetZephyrCanInterface(serverCanDevice); });
         if (latecomer->bind(0x30)) {
             latecomerAddress = latecomer->getNodeAddress();
         }
@@ -835,6 +874,8 @@ static void grantAccess(k_tid_t thread)
     };
 
     zassert_ok(thingset_can_grant_access(canDevice, thread));
+    /* once for each controller */
+    zassert_ok(thingset_can_grant_access(serverCanDevice, thread));
     for (size_t i = 0; i < ARRAY_SIZE(objects); i++) {
         k_object_access_grant(objects[i], thread);
     }
@@ -879,8 +920,7 @@ static void bindInterfaces()
     // Not allowed until interface is bound to address
     zassert_false(clientInterface.claimAddress());
 
-    zassert_equal(0, can_set_mode(canDevice, CAN_MODE_LOOPBACK | CAN_MODE_FD));
-    zassert_equal(0, can_start(canDevice));
+    startBus();
 
     /* for test_address_is_defended, which removes it again */
     const can_filter claimFilter = { .id = claimOf(0x01), .mask = CAN_EXT_ID_MASK, .flags = CAN_FILTER_IDE };
@@ -977,7 +1017,7 @@ ZTEST_USER(ZephyrReports, test_report_fails_without_acknowledgement)
 {
 #if HAS_REAL_CONTROLLER
     auto server = ThingSetServerBuilder::build(canServerTransport);
-    leaveLoopback();
+    leaveUnacknowledged(serverCanDevice);
 
     for (int round = 0; round < 8; round++) {
         int64_t start = k_uptime_get();
@@ -989,7 +1029,7 @@ ZTEST_USER(ZephyrReports, test_report_fails_without_acknowledgement)
                      "round %d: publish took %d ms", round, elapsed);
     }
 
-    returnToLoopback();
+    restoreBus();
 
     k_sem_reset(report.arrived);
     totalVoltage = 61.5f;
@@ -1032,7 +1072,7 @@ ZTEST_USER(ZephyrReports, test_report_from_node_there_is_no_memory_for)
     zassert_true(blocks < ARRAY_SIZE(heapBlocks), "the heap was not used up");
 
     k_sem_reset(report.arrived);
-    sendRaw(newNode, payload, sizeof(payload));
+    sendRawOn(serverCanDevice, newNode, payload, sizeof(payload));
     int heard = k_sem_take(report.arrived, K_MSEC(200));
 
     while (blocks > 0) {
@@ -1042,7 +1082,7 @@ ZTEST_USER(ZephyrReports, test_report_from_node_there_is_no_memory_for)
 #endif
 
     k_sem_reset(report.arrived);
-    sendRaw(newNode, payload, sizeof(payload));
+    sendRawOn(serverCanDevice, newNode, payload, sizeof(payload));
     zassert_ok(k_sem_take(report.arrived, K_SECONDS(1)), "no report received from the new node");
     zassert_equal(0x77, report.source, "report from 0x%x", report.source);
 
