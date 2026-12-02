@@ -40,6 +40,8 @@ typedef void (*can_sender_callback_t)(int error, void *user_data);
  * @retval 0 if the frame was accepted. The callback will be called.
  * @retval -EAGAIN if too many frames are waiting already. The callback will not be
  *         called.
+ * @retval -EPERM if the sender thread had yet to be started and the caller, a user
+ *         thread, is of a lower priority than it. The callback will not be called.
  */
 int can_sender_submit(const struct device *dev, const struct can_frame *frame,
                       can_sender_callback_t callback, void *user_data);
@@ -58,6 +60,8 @@ int can_sender_submit(const struct device *dev, const struct can_frame *frame,
  * @retval -EAGAIN if it was not sent in time.
  * @retval -EBUSY if too many callers are waiting already, typically for frames that
  *         cannot be sent, or too many frames are waiting.
+ * @retval -EPERM if the sender thread had yet to be started and the caller, a user
+ *         thread, is of a lower priority than it.
  * @retval other The error from can_send().
  */
 int can_sender_send(const struct device *dev, const struct can_frame *frame, k_timeout_t timeout);

@@ -5,6 +5,7 @@
  */
 
 #include "can_kernel_objects.h"
+#include "can_thread.h"
 #include <canbus/can_sender.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/atomic.h>
@@ -35,17 +36,21 @@ static void can_sender_main(void *p1, void *p2, void *p3)
     }
 }
 
-static void can_sender_start(void)
+static int can_sender_start(void)
 {
+    int error = 0;
+
     k_mutex_lock(&can_sender_start_lock, K_FOREVER);
     if (!can_sender_started) {
-        k_thread_create(&can_sender_thread, can_sender_stack, K_THREAD_STACK_SIZEOF(can_sender_stack),
-                        can_sender_main, NULL, NULL, NULL,
-                        K_PRIO_PREEMPT(CONFIG_THINGSET_PLUS_PLUS_CAN_SENDER_THREAD_PRIORITY), 0, K_NO_WAIT);
-        k_thread_name_set(&can_sender_thread, "can_sender");
-        can_sender_started = true;
+        error = can_thread_start(&can_sender_thread, can_sender_stack,
+                                 K_THREAD_STACK_SIZEOF(can_sender_stack), can_sender_main, NULL,
+                                 K_PRIO_PREEMPT(CONFIG_THINGSET_PLUS_PLUS_CAN_SENDER_THREAD_PRIORITY),
+                                 "can_sender");
+        can_sender_started = (error == 0);
     }
     k_mutex_unlock(&can_sender_start_lock);
+
+    return error;
 }
 
 int can_sender_submit(const struct device *dev, const struct can_frame *frame,
@@ -58,7 +63,10 @@ int can_sender_submit(const struct device *dev, const struct can_frame *frame,
         .frame = *frame,
     };
 
-    can_sender_start();
+    int error = can_sender_start();
+    if (error != 0) {
+        return error;
+    }
 
     return k_msgq_put(&can_sender_queue, &item, K_NO_WAIT) == 0 ? 0 : -EAGAIN;
 }
@@ -119,9 +127,10 @@ int can_sender_send(const struct device *dev, const struct can_frame *frame, k_t
     }
     k_sem_reset(can_sender_waiter_sem(waiter));
 
-    if (can_sender_submit(dev, frame, can_sender_waiter_callback, waiter) != 0) {
+    int submitted = can_sender_submit(dev, frame, can_sender_waiter_callback, waiter);
+    if (submitted != 0) {
         atomic_set(&waiter->state, WAITER_FREE);
-        return -EBUSY;
+        return submitted == -EAGAIN ? -EBUSY : submitted;
     }
 
     if (k_sem_take(can_sender_waiter_sem(waiter), timeout) != 0

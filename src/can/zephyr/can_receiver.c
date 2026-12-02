@@ -5,6 +5,7 @@
  */
 
 #include "can_kernel_objects.h"
+#include "can_thread.h"
 #include <canbus/can_receiver.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
@@ -72,11 +73,14 @@ int can_receiver_add_filter(const struct device *dev, const struct can_filter *f
     k_mutex_lock(&can_receiver_lock, K_FOREVER);
 
     if (!can_receiver_started) {
-        k_thread_create(&can_receiver_thread, can_receiver_stack,
-                        K_THREAD_STACK_SIZEOF(can_receiver_stack), can_receiver_main, NULL, NULL, NULL,
-                        K_PRIO_PREEMPT(CONFIG_THINGSET_PLUS_PLUS_CAN_RECEIVER_THREAD_PRIORITY), 0,
-                        K_NO_WAIT);
-        k_thread_name_set(&can_receiver_thread, "can_receiver");
+        int error = can_thread_start(&can_receiver_thread, can_receiver_stack,
+                                     K_THREAD_STACK_SIZEOF(can_receiver_stack), can_receiver_main, NULL,
+                                     K_PRIO_PREEMPT(CONFIG_THINGSET_PLUS_PLUS_CAN_RECEIVER_THREAD_PRIORITY),
+                                     "can_receiver");
+        if (error != 0) {
+            k_mutex_unlock(&can_receiver_lock);
+            return error;
+        }
         can_receiver_started = true;
     }
 
