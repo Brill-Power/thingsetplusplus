@@ -9,6 +9,9 @@
 
 LOG_MODULE_REGISTER(can_thread, CONFIG_THINGSET_PLUS_PLUS_LOG_LEVEL);
 
+/* How long a thread that cannot wait for its queues leaves them be */
+#define WITHOUT_POLL_INTERVAL K_MSEC(1)
+
 int can_thread_start(struct k_thread *thread, k_thread_stack_t *stack, size_t stack_size, k_thread_entry_t entry,
                      void *p1, int priority, const char *name)
 {
@@ -29,4 +32,16 @@ int can_thread_start(struct k_thread *thread, k_thread_stack_t *stack, size_t st
     k_thread_create(thread, stack, stack_size, entry, p1, NULL, NULL, priority, options, K_NO_WAIT);
     k_thread_name_set(thread, name);
     return 0;
+}
+
+void can_thread_wait_without_poll(void)
+{
+    static bool reported;
+
+    if (!reported) {
+        reported = true;
+        LOG_ERR("A thread of the CAN transport cannot wait for its queues: it has no resource pool, "
+                "or the pool is full (see thingset_can_access.h)");
+    }
+    k_sleep(WITHOUT_POLL_INTERVAL);
 }

@@ -100,6 +100,16 @@ extern struct k_sem isotp_fast_await_sems[CONFIG_ISOTP_FAST_RX_BUF_COUNT];
 #endif
 
 /*
+ * Threads in user mode
+ */
+
+#ifdef CONFIG_USERSPACE
+/** From which the kernel takes what it needs to serve the threads that wait on several
+ * queues at once, when they are user threads. See can_kernel_objects.c. */
+extern struct k_heap thingset_can_resource_heap;
+#endif
+
+/*
  * ThingSet over CAN
  */
 

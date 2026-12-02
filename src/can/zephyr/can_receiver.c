@@ -46,7 +46,9 @@ static void can_receiver_main(void *p1, void *p2, void *p3)
     }
 
     while (true) {
-        k_poll(events, ARRAY_SIZE(events), K_FOREVER);
+        if (k_poll(events, ARRAY_SIZE(events), K_FOREVER) != 0) {
+            can_thread_wait_without_poll();
+        }
 
         for (size_t i = 0; i < ARRAY_SIZE(can_receiver_slots); i++) {
             struct can_receiver_slot *slot = &can_receiver_slots[i];
