@@ -14,13 +14,9 @@
 #include <zephyr/kernel.h>
 #include <zephyr/posix/fcntl.h>
 
+#include "zephyr/ip_kernel_objects.h"
+
 #define FCNTL zsock_fcntl
-
-K_THREAD_STACK_DEFINE(acceptThreadStack, CONFIG_THINGSET_PLUS_PLUS_SOCKET_ACCEPT_THREAD_STACK_SIZE);
-static struct k_thread acceptThread;
-
-K_THREAD_STACK_DEFINE(handlerThreadStack, CONFIG_THINGSET_PLUS_PLUS_SOCKET_HANDLER_THREAD_STACK_SIZE);
-static struct k_thread handlerThread;
 #else
 #include "thingset++/ip/InterfaceInfo.hpp"
 #include <netinet/in.h>
@@ -381,11 +377,13 @@ ThingSetSocketServerTransport::ThingSetSocketServerTransport(net_if *iface) : _T
 
 void ThingSetSocketServerTransport::startThreads()
 {
-    _handlerThreadId = k_thread_create(&handlerThread, handlerThreadStack, K_THREAD_STACK_SIZEOF(handlerThreadStack),
-                                       runHandler, this, NULL, NULL, CONFIG_THINGSET_PLUS_PLUS_SOCKET_HANDLER_THREAD_PRIORITY, 0, K_NO_WAIT);
+    _handlerThreadId = k_thread_create(&thingset_ip_handler_thread, thingset_ip_handler_stack,
+                                       K_THREAD_STACK_SIZEOF(thingset_ip_handler_stack), runHandler, this, NULL, NULL,
+                                       CONFIG_THINGSET_PLUS_PLUS_SOCKET_HANDLER_THREAD_PRIORITY, 0, K_NO_WAIT);
 
-    _acceptorThreadId = k_thread_create(&acceptThread, acceptThreadStack, K_THREAD_STACK_SIZEOF(acceptThreadStack),
-                                        runAcceptor, this, NULL, NULL, CONFIG_THINGSET_PLUS_PLUS_SOCKET_ACCEPT_THREAD_PRIORITY, 0, K_NO_WAIT);
+    _acceptorThreadId = k_thread_create(&thingset_ip_accept_thread, thingset_ip_accept_stack,
+                                        K_THREAD_STACK_SIZEOF(thingset_ip_accept_stack), runAcceptor, this, NULL, NULL,
+                                        CONFIG_THINGSET_PLUS_PLUS_SOCKET_ACCEPT_THREAD_PRIORITY, 0, K_NO_WAIT);
 }
 
 void ThingSetSocketServerTransport::runAcceptor(void *p1, void *, void *)
