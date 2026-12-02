@@ -8,6 +8,7 @@
 
 #include "isotp_fast_internal.h"
 #include "../can_kernel_objects.h"
+#include "../can_thread.h"
 #include <canbus/can_sender.h>
 #include <assert.h>
 #include <zephyr/logging/log.h>
@@ -1164,33 +1165,38 @@ static void isotp_fast_thread_main(void *p1, void *p2, void *p3)
 }
 
 /* Gives the context a free queue, and starts the thread if this is the first use */
-static struct isotp_fast_rx_queue *acquire_rx_queue(struct isotp_fast_ctx *ctx)
+static int acquire_rx_queue(struct isotp_fast_ctx *ctx)
 {
-    struct isotp_fast_rx_queue *queue = NULL;
+    int result = ISOTP_NO_CTX_LEFT;
+
+    ctx->rx_queue = NULL;
 
     k_mutex_lock(&isotp_fast_rx_queues_lock, K_FOREVER);
 
     if (!isotp_fast_thread_started) {
-        k_thread_create(&isotp_fast_thread, isotp_fast_thread_stack,
-                        K_THREAD_STACK_SIZEOF(isotp_fast_thread_stack), isotp_fast_thread_main,
-                        NULL, NULL, NULL, K_PRIO_PREEMPT(CONFIG_ISOTP_FAST_THREAD_PRIORITY), 0,
-                        K_NO_WAIT);
-        k_thread_name_set(&isotp_fast_thread, "isotp_fast");
+        if (can_thread_start(&isotp_fast_thread, isotp_fast_thread_stack,
+                             K_THREAD_STACK_SIZEOF(isotp_fast_thread_stack), isotp_fast_thread_main, NULL,
+                             K_PRIO_PREEMPT(CONFIG_ISOTP_FAST_THREAD_PRIORITY), "isotp_fast")
+            != 0) {
+            k_mutex_unlock(&isotp_fast_rx_queues_lock);
+            return ISOTP_N_ERROR;
+        }
         isotp_fast_thread_started = true;
     }
 
     for (size_t i = 0; i < ARRAY_SIZE(rx_queues); i++) {
         if (rx_queues[i].ctx == NULL) {
-            queue = &rx_queues[i];
-            k_msgq_purge(rx_queue_msgq(queue));
-            queue->ctx = ctx;
+            ctx->rx_queue = &rx_queues[i];
+            k_msgq_purge(rx_queue_msgq(ctx->rx_queue));
+            ctx->rx_queue->ctx = ctx;
+            result = ISOTP_N_OK;
             break;
         }
     }
 
     k_mutex_unlock(&isotp_fast_rx_queues_lock);
 
-    return queue;
+    return result;
 }
 
 static void release_rx_queue(struct isotp_fast_ctx *ctx)
@@ -1483,12 +1489,14 @@ int isotp_fast_bind(struct isotp_fast_ctx *ctx, const struct device *can_dev,
     struct can_filter filter;
     prepare_filter(&filter, rx_addr.ext_id, opts);
 
-    ctx->rx_queue = acquire_rx_queue(ctx);
-    if (ctx->rx_queue == NULL) {
+    int acquired = acquire_rx_queue(ctx);
+    if (acquired == ISOTP_NO_CTX_LEFT) {
         LOG_ERR("No RX queue left for %x:%x (see CONFIG_ISOTP_FAST_MAX_BINDINGS)", filter.id,
                 filter.mask);
+    }
+    if (acquired != ISOTP_N_OK) {
         ctx->filter_id = -1;
-        return ISOTP_NO_CTX_LEFT;
+        return acquired;
     }
 
     ctx->filter_id = can_add_rx_filter_msgq(ctx->can_dev, rx_queue_msgq(ctx->rx_queue), &filter);

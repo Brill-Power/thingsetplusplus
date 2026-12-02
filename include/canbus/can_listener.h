@@ -46,6 +46,8 @@ typedef void (*can_listener_entry_t)(int id, void *user_data);
  * @retval the non-negative ID of the listener
  * @retval -ENOMEM if all listeners are in use (see
  *         CONFIG_THINGSET_PLUS_PLUS_CAN_MAX_SUBSCRIPTIONS)
+ * @retval -EPERM if the caller, a user thread, is of a lower priority than the thread
+ *         of the listener
  * @retval other The error from can_add_rx_filter_msgq(), such as -ENOSPC if the
  *         controller has no filter left.
  */

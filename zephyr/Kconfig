@@ -76,6 +76,12 @@ config THINGSET_PLUS_PLUS_CAN_CLIENT_RX_BUFFER_SIZE
 config THINGSET_PLUS_PLUS_CAN_SUBSCRIPTION_THREAD_PRIORITY
 	int "Priority of subscription thread"
 	default 5
+	help
+	  Priority of the thread of each subscription.
+
+	  Started by a thread in user mode, the thread is a user thread, and the
+	  thread that starts it has to be of the same or a higher priority:
+	  see thingset_can_access.h.
 
 config THINGSET_PLUS_PLUS_CAN_SUBSCRIPTION_QUEUE_DEPTH
 	int "Number of CAN frames that can be stored in the queue"

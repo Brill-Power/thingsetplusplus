@@ -37,6 +37,10 @@ config THINGSET_PLUS_PLUS_CAN_RECEIVER_THREAD_PRIORITY
 	  Preemptible priority of the thread that hands received CAN frames
 	  to their handlers.
 
+	  Started by a thread in user mode, the thread is a user thread, and the
+	  thread that starts it has to be of the same or a higher priority:
+	  see thingset_can_access.h.
+
 config THINGSET_PLUS_PLUS_CAN_RECEIVER_MAX_FILTERS
 	int "Number of CAN filters that the receiver thread can serve"
 	default 4
@@ -59,6 +63,10 @@ config THINGSET_PLUS_PLUS_CAN_SENDER_THREAD_PRIORITY
 	help
 	  Preemptible priority of the thread that sends CAN frames, and waits
 	  for each of them to have been sent.
+
+	  Started by a thread in user mode, the thread is a user thread, and the
+	  thread that starts it has to be of the same or a higher priority:
+	  see thingset_can_access.h.
 
 config THINGSET_PLUS_PLUS_CAN_SENDER_QUEUE_DEPTH
 	int "Number of CAN frames that can wait to be sent"

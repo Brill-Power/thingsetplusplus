@@ -169,6 +169,21 @@ bool ThingSetZephyrCanInterface::bind(uint8_t nodeAddress)
         _claimFilterId = addFilter(CanID().setTarget(CanID::broadcastAddress).setBridge(0), onAddressClaimReceived);
         int anyDiscoverFilterId = addFilter(CanID().setSource(CanID::anonymousAddress), onAnyAddressDiscoverReceived);
 
+        /* A user thread of too low a priority cannot start the threads of the transport
+         * (see thingset_can_access.h), and trying again does not help. */
+        auto abandon = [&](const char *what, int error) {
+            LOG_ERROR("Failed to %s: %d", what, error);
+            can_receiver_remove_filter(_claimFilterId);
+            can_receiver_remove_filter(anyDiscoverFilterId);
+            _claimFilterId = -1;
+            /* so that bind can be called again */
+            _nodeAddress = CanID::broadcastAddress;
+            return false;
+        };
+        if (_claimFilterId == -EPERM || anyDiscoverFilterId == -EPERM) {
+            return abandon("add address claim filters", -EPERM);
+        }
+
         CanFrame txFrame;
         while (1) {
             _addressInUse = false;
@@ -183,6 +198,9 @@ bool ThingSetZephyrCanInterface::bind(uint8_t nodeAddress)
                               .setSource(CanID::anonymousAddress))
                    .setFd(true);
             int err = can_sender_submit(_canDevice, txFrame.getFrame(), nullptr, nullptr);
+            if (err == -EPERM) {
+                return abandon("send address discovery frame", err);
+            }
             if (err != 0) {
                 k_sleep(K_MSEC(100));
                 continue;
