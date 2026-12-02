@@ -582,3 +582,65 @@ TEST(TextEncoder, DisplayFriendlyImpliesOutline)
     const char *expected = "{\"sub\":{}}";
     ASSERT_BUFFER_EQ(expected, buffer, encoder.getEncodedLength());
 }
+
+/// A number that needs exactly what is left of the buffer must come out whole: the
+/// formatting must not give its last character up for a string terminator.
+TEST(TextEncoder, EncodeNumberThatExactlyFillsBuffer)
+{
+    SETUP(3)
+    uint32_t value = 123;
+    ASSERT_TRUE(encoder.encode(value));
+    ASSERT_BUFFER_EQ("123", buffer, encoder.getEncodedLength());
+}
+
+TEST(TextEncoder, EncodeNumberThatDoesNotFit)
+{
+    SETUP(2)
+    uint32_t value = 123;
+    ASSERT_FALSE(encoder.encode(value));
+    ASSERT_EQ(0, encoder.getEncodedLength());
+}
+
+TEST(TextEncoder, EncodeStringThatExactlyFillsBuffer)
+{
+    SETUP(5)
+    ASSERT_TRUE(encoder.encode("abc"));
+    ASSERT_BUFFER_EQ("\"abc\"", buffer, encoder.getEncodedLength());
+}
+
+TEST(TextEncoder, EncodeStringThatDoesNotFit)
+{
+    SETUP(4)
+    ASSERT_FALSE(encoder.encode("abc"));
+}
+
+/// The largest float has 39 digits before the decimal point
+TEST(TextEncoder, EncodeLargestFloat)
+{
+    SETUP(TEXT_ENCODER_BUFFER_SIZE)
+    float value = 3.40282347e+38F;
+    ASSERT_TRUE(encoder.encode(value));
+    char expected[64];
+    snprintf(expected, sizeof(expected), "%.6f", (double)value);
+    ASSERT_BUFFER_EQ(expected, buffer, encoder.getEncodedLength());
+}
+
+/// A double can be much longer still, about 300 digits
+TEST(TextEncoder, EncodeVeryLargeDouble)
+{
+    SETUP(TEXT_ENCODER_BUFFER_SIZE)
+    double value = -1.5e300;
+    ASSERT_TRUE(encoder.encode(value));
+    char expected[400];
+    snprintf(expected, sizeof(expected), "%.6f", value);
+    ASSERT_BUFFER_EQ(expected, buffer, encoder.getEncodedLength());
+}
+
+TEST(TextEncoder, EncodeBoolAndNull)
+{
+    SETUP(9)
+    ASSERT_TRUE(encoder.encode(true));
+    ASSERT_TRUE(encoder.encode(false));
+    ASSERT_BUFFER_EQ("truefalse", buffer, encoder.getEncodedLength());
+    ASSERT_FALSE(encoder.encodeNull());
+}

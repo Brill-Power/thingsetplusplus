@@ -7,6 +7,7 @@
 
 #include "thingset++/ThingSetEncoder.hpp"
 #include <cstring>
+#include <string_view>
 
 #define TEXT_ENCODER_BUFFER_SIZE 1024
 
@@ -117,18 +118,6 @@ protected:
     bool encodeKeyValuePairSeparator() override;
 
 private:
-    /// @brief Determine the length of the value as a string
-    /// @return Number of characters in the string.
-    template <typename T> inline int ensureBufferCapacity(T value, const char *format)
-    {
-        int bytesRequired = snprintf(nullptr, 0, format, value); // get size of value as a string
-
-        if (_responseSize < _responsePosition + bytesRequired) {
-            return false;
-        }
-        return true;
-    }
-
     inline bool append(const char value)
     {
         if (_responsePosition >= _responseSize) {
@@ -138,20 +127,14 @@ private:
         return true;
     }
 
-    /// @brief Add a value to the response buffer as a string
-    /// @return True if successful, false otherwise
-    template <typename T> bool appendFormat(const T &value, const char *format)
-    {
-        if (!ensureBufferCapacity(value, format)) {
-            return false;
-        }
+    /// @brief Adds text to the response buffer.
+    /// @return True if it fitted. If not, nothing is added.
+    bool append(const std::string_view &text);
 
-        int bytesWritten =
-            snprintf(_responseBuffer + getEncodedLength(), _responseSize - getEncodedLength(), format, value);
-        _responsePosition += bytesWritten;
-
-        return true;
-    }
+    /// @brief Adds text to the response buffer, formatted as by printf. The compiler
+    /// checks the arguments against the format.
+    /// @return True if it fitted. If not, nothing is added.
+    [[gnu::format(printf, 2, 3)]] bool appendFormat(const char *format, ...);
 };
 
 }; // namespace ThingSet
