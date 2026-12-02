@@ -22,6 +22,7 @@ endif()
 if(ENABLE_SERVER)
     message("ThingSet++ server enabled")
     target_sources(thingset++ PRIVATE ThingSetRequestContext.cpp
+        ThingSetRequestFraming.cpp
         ThingSetServer.cpp)
 endif()
 
