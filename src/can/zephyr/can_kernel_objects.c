@@ -22,7 +22,7 @@
  *   build time and placed with the kernel's other static objects, which is what marks
  *   them as set up.
  *
- * Nothing but kernel objects and the buffers of the queues belongs in this file.
+ * Nothing but kernel objects and the memory that they manage belongs in this file.
  */
 
 #include "can_kernel_objects.h"
@@ -95,6 +95,30 @@ MSGQ_ARRAY_DEFINE(isotp_fast_recv_msgqs, CONFIG_ISOTP_FAST_RX_BUF_COUNT, struct 
 
 #ifdef CONFIG_ISOTP_FAST_BLOCKING_RECEIVE
 SEM_ARRAY_DEFINE(isotp_fast_await_sems, CONFIG_ISOTP_FAST_RX_BUF_COUNT);
+#endif
+
+/*
+ * Threads in user mode
+ *
+ * The receiver thread and the ISO-TP thread each wait on several queues at once, with
+ * k_poll(). For a user thread the kernel works on a copy of the events that are waited
+ * on, which it takes from the resource pool of the thread for as long as the call
+ * lasts. This is that pool. It has room for one call by each of the two threads, which
+ * is all that is ever asked of it: neither makes a second call before its first has
+ * returned.
+ */
+
+#ifdef CONFIG_USERSPACE
+/* The copy, the reference to the pool that the kernel keeps with it, and what the heap
+ * needs to keep track of a block */
+#define POLL_COPY_SIZE(events) (ROUND_UP((events) * sizeof(struct k_poll_event) + sizeof(void *), 8) + 8)
+
+/* What the heap needs for itself, with a little to spare */
+#define RESOURCE_HEAP_OVERHEAD 96
+
+K_HEAP_DEFINE(thingset_can_resource_heap,
+              POLL_COPY_SIZE(CONFIG_THINGSET_PLUS_PLUS_CAN_RECEIVER_MAX_FILTERS)
+                  + POLL_COPY_SIZE(CONFIG_ISOTP_FAST_MAX_BINDINGS + 1) + RESOURCE_HEAP_OVERHEAD);
 #endif
 
 /*

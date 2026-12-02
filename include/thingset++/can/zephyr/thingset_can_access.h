@@ -12,8 +12,9 @@
  *
  * A user thread can only use a kernel object that it has been granted access to, and
  * the CAN transport has a number of its own: threads, queues, semaphores, mutexes.
- * @ref thingset_can_grant_access grants a thread access to all of them, and to the CAN
- * controller.
+ * Two of its threads also need a resource pool, from which the kernel serves them when
+ * they wait on several queues at once. @ref thingset_can_grant_access gives a thread
+ * access to the objects and to the CAN controller, and the pool.
  *
  * What else the thread needs is for the application to arrange:
  *
@@ -21,9 +22,9 @@
  *   thread's memory domain.
  * - The transport starts its own threads when it is first used, that is in the bind,
  *   listen, connect and subscribe calls. Started by a user thread, they are user
- *   threads in the same memory domain and with the access that thread has at that
- *   moment: whatever the application's callbacks use has to have been granted to it
- *   by then.
+ *   threads in the same memory domain, with the same resource pool, and with the access
+ *   that thread has at that moment: whatever the application's callbacks use has to
+ *   have been granted to it by then.
  * - Zephyr does not let a user thread start a thread of a higher priority than its
  *   own, so the thread that makes these calls must be of the same or a higher priority
  *   than the threads of the transport
@@ -41,22 +42,36 @@ extern "C" {
 #endif
 
 /**
- * Grants a thread access to the kernel objects of the CAN transport and to a CAN
- * controller.
+ * Gives a thread what it needs to use ThingSet over a CAN controller from user mode:
+ * access to the kernel objects of the CAN transport and to the controller, and a
+ * resource pool.
  *
  * It does nothing else: no thread is started, and no memory is made accessible.
  *
- * To be called from a thread in supervisor mode, or before the kernel has started any
- * thread. The thread it is called for need not have been started. Access ends with
- * the thread: for a thread that is started anew, it has to be granted anew. Call it
- * once for each controller that the thread uses.
+ * To be called in supervisor mode, for a thread that exists and has yet to make its
+ * first call to the transport: typically one that was created not to start by itself
+ * (a delay of K_FOREVER), and is started after this call. A thread defined with
+ * K_THREAD_DEFINE does not exist until the kernel has run the initialisation functions
+ * of the application, so main() is the earliest place for the call. What is given ends
+ * with the thread: for a thread that is started anew, call it anew. Call it once for
+ * each controller that the thread uses.
  *
- * Without CONFIG_USERSPACE it has no effect.
+ * The resource pool is small, and sized for the transport alone. A thread that has
+ * been assigned a pool already keeps it, and the threads of the transport use that one:
+ * it then needs room for a copy of CONFIG_THINGSET_PLUS_PLUS_CAN_RECEIVER_MAX_FILTERS
+ * and one of CONFIG_ISOTP_FAST_MAX_BINDINGS + 1 poll events (struct k_poll_event) at
+ * all times.
+ *
+ * Without CONFIG_USERSPACE it has no effect, and returns 0.
  *
  * @param can_dev The CAN controller that the thread is to use.
  * @param thread The thread.
+ *
+ * @retval 0 on success.
+ * @retval -ESRCH if the thread does not exist: it has yet to be created, or has ended.
+ *         Nothing has been done.
  */
-void thingset_can_grant_access(const struct device *can_dev, k_tid_t thread);
+int thingset_can_grant_access(const struct device *can_dev, k_tid_t thread);
 
 #ifdef __cplusplus
 }
