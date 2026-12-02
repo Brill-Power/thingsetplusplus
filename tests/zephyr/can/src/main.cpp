@@ -897,8 +897,74 @@ static void bindInterfaces()
     zassert_true(clientInterface.claimAddress());
 }
 
+#ifdef CONFIG_THINGSET_PLUS_PLUS_TEST_LOAD
+/*
+ * What matters more than communication in an application: a thread of the highest
+ * priority, in supervisor mode, that takes the processor for 3 ms in every 10 ms and
+ * does not let go of it meanwhile. It runs from the first setup for as long as there
+ * are tests. See load.conf.
+ */
+#define LOAD_PERIOD_US 10000
+#define LOAD_BUSY_US   3000
+
+static __noinit k_thread loadThread;
+K_THREAD_STACK_DEFINE(loadStack, 1024);
+static std::atomic<uint32_t> loadPeriods;
+
+static void startLoad()
+{
+    k_thread_create(
+        &loadThread, loadStack, K_THREAD_STACK_SIZEOF(loadStack),
+        [](void *, void *, void *) {
+            while (true) {
+                k_busy_wait(LOAD_BUSY_US);
+                loadPeriods++;
+                k_sleep(K_USEC(LOAD_PERIOD_US - LOAD_BUSY_US));
+            }
+        },
+        nullptr, nullptr, nullptr, K_PRIO_PREEMPT(0), 0, K_NO_WAIT);
+    k_thread_name_set(&loadThread, "load");
+}
+
+/* Sanity check of the conditions rather than of the transport: without it, a
+ * configuration in which the load does not run would pass every other test. */
+ZTEST_USER(ZephyrClientServer, test_load_takes_the_processor)
+{
+    BUILD_ASSERT(CONFIG_NUM_COOP_PRIORITIES == 0, "no thread is to be cooperative");
+    BUILD_ASSERT(CONFIG_THINGSET_PLUS_PLUS_CAN_SENDER_THREAD_PRIORITY > 0
+                     && CONFIG_THINGSET_PLUS_PLUS_CAN_RECEIVER_THREAD_PRIORITY > 0
+                     && CONFIG_THINGSET_PLUS_PLUS_CAN_SUBSCRIPTION_THREAD_PRIORITY > 0
+                     && CONFIG_ISOTP_FAST_THREAD_PRIORITY > 0,
+                 "the threads of the transport are to be below the load");
+    zassert_true(k_thread_priority_get(k_current_get()) > 0, "the tests are to be below the load");
+
+    /* This thread does not give the processor up for 100 ms. The load has to have taken
+     * it all the same, and for long enough to be noticed. */
+    uint32_t periodsBefore = loadPeriods;
+    int64_t start = k_uptime_get();
+    int heldUp = 0;
+    while (k_uptime_get() - start < 100) {
+        /* a clock that a user thread can read */
+        int64_t before = k_uptime_ticks();
+        k_busy_wait(100);
+        if (k_ticks_to_us_floor64(k_uptime_ticks() - before) >= LOAD_BUSY_US / 2) {
+            heldUp++;
+        }
+    }
+    int periods = (int)(loadPeriods - periodsBefore);
+
+    LOG_INF("in 100 ms the load ran %d times and held this thread up %d times", periods, heldUp);
+    /* about ten times on a microcontroller; fewer where time is simulated */
+    zassert_true(periods >= 3, "the load ran %d times", periods);
+    zassert_true(heldUp >= 3, "the load held this thread up %d times", heldUp);
+}
+#endif // CONFIG_THINGSET_PLUS_PLUS_TEST_LOAD
+
 static void *testSetup(void)
 {
+#ifdef CONFIG_THINGSET_PLUS_PLUS_TEST_LOAD
+    startLoad();
+#endif
     runUnprivileged(bindInterfaces);
     return nullptr;
 }
