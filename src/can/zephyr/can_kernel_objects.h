@@ -21,11 +21,14 @@
 #include <canbus/can_sender.h>
 #include <zephyr/drivers/can.h>
 #include <zephyr/kernel.h>
-#include <zephyr/net/buf.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* Only pointers to network buffers are kept here. The header that defines them has a
+ * different name from one Zephyr release to another. */
+struct net_buf;
 
 /*
  * CAN sender
