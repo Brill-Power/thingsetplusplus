@@ -755,6 +755,58 @@ ZTEST_USER(ZephyrClientServer, test_connect_fails_when_filters_exhausted)
     zassert_true(transport->connect(), "connect() must succeed again once filters are free");
 }
 
+/* An interface cannot claim an address without the filters through which it hears the
+ * claims of other nodes. With none to be had, bind() is to fail at once, having sent
+ * nothing and kept nothing, so that it can be called again when there are. */
+ZTEST_USER(ZephyrClientServer, test_bind_fails_when_filters_exhausted)
+{
+    struct can_filter filter = {
+        .id = 0x100,
+        .mask = CAN_EXT_ID_MASK,
+        .flags = CAN_FILTER_IDE,
+    };
+    int filterIds[128];
+    int count = 0;
+
+    while (count < (int)ARRAY_SIZE(filterIds)) {
+        int id = can_add_rx_filter_msgq(canDevice, &claimFrames, &filter);
+        if (id < 0) {
+            break;
+        }
+        filterIds[count++] = id;
+    }
+    zassert_true(count > 0 && count < (int)ARRAY_SIZE(filterIds), "expected to exhaust CAN RX filters");
+
+    static Shared<ThingSetZephyrCanInterface> room;
+    Local<ThingSetZephyrCanInterface> interface(room, [] { return ThingSetZephyrCanInterface(canDevice); });
+
+    /* no filter at all */
+    int64_t start = k_uptime_get();
+    bool boundWithNone = interface->bind(0x40);
+    int elapsed = (int)(k_uptime_get() - start);
+
+    /* one, where two are needed: it must not be kept */
+    can_remove_rx_filter(canDevice, filterIds[--count]);
+    bool boundWithOne = interface->bind(0x40);
+    int kept = can_add_rx_filter_msgq(canDevice, &claimFrames, &filter);
+    if (kept >= 0) {
+        filterIds[count++] = kept;
+    }
+
+    /* the filters are given back before anything is asserted: a test that fails ends there */
+    for (int i = 0; i < count; i++) {
+        can_remove_rx_filter(canDevice, filterIds[i]);
+    }
+
+    zassert_false(boundWithNone, "bind() must fail with no free RX filters");
+    zassert_true(elapsed < 100, "bind() took %d ms to fail", elapsed);
+    zassert_false(boundWithOne, "bind() must fail with one free RX filter");
+    zassert_true(kept >= 0, "bind() kept a filter although it failed");
+
+    zassert_true(interface->bind(0x40), "bind() must succeed once filters are free");
+    zassert_equal(0x40, interface->getNodeAddress());
+}
+
 /* Gives a thread access to the kernel objects that the tests and the transport use.
  * Runs in supervisor mode. */
 static void grantAccess(k_tid_t thread)
