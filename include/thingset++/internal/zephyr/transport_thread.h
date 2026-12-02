@@ -29,7 +29,15 @@ extern "C" {
  * @retval -EPERM if the caller is a user thread of lower priority than @p priority
  */
 int thingset_thread_start(struct k_thread *thread, k_thread_stack_t *stack, size_t stack_size, k_thread_entry_t entry,
-                     void *p1, int priority, const char *name);
+                          void *p1, int priority, const char *name);
+
+/**
+ * Whether the caller may start a thread of this priority. A thread in supervisor mode
+ * may start any; a user thread may start none of higher priority than its own. Logs the
+ * reason if not. For a transport that must know before it does something that it cannot
+ * undo.
+ */
+bool thingset_thread_may_start(int priority, const char *name);
 
 /**
  * Call this when k_poll() fails in one of a transport's threads, then check the queues

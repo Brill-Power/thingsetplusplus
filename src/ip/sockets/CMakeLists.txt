@@ -29,6 +29,7 @@ if (NOT ENABLE_ZEPHYR)
 endif()
 
 if (ENABLE_ZEPHYR)
-    # The kernel objects: see src/CMakeLists.txt
-    target_sources(thingset++_kernel PRIVATE zephyr/ip_kernel_objects.c)
+    # The kernel objects, and the function that grants a thread access to them: see
+    # src/CMakeLists.txt
+    target_sources(thingset++_kernel PRIVATE zephyr/ip_kernel_objects.c zephyr/ip_access.c)
 endif()
