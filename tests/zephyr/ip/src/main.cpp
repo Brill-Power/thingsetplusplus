@@ -154,8 +154,193 @@ ZTEST_USER(ZephyrIp, test_update_large_request)
     }
 }
 
-/* A client that has gone leaves its place to the next: more clients, one after
- * another, than the server takes at once. */
+/* A raw TCP connection to the server */
+class RawClient
+{
+private:
+    int _socket;
+
+public:
+    RawClient() : _socket(zsock_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP))
+    {}
+
+    ~RawClient()
+    {
+        zsock_close(_socket);
+    }
+
+    bool connect()
+    {
+        sockaddr_in address = {};
+        address.sin_family = AF_INET;
+        address.sin_port = htons(9001);
+        zsock_inet_pton(AF_INET, SERVER_ADDRESS, &address.sin_addr);
+        return _socket >= 0 && zsock_connect(_socket, (sockaddr *)&address, sizeof(address)) == 0;
+    }
+
+    bool send(const uint8_t *data, size_t length)
+    {
+        return zsock_send(_socket, data, length, 0) == (ssize_t)length;
+    }
+
+    /* Returns the number of bytes, 0 if the server closed the connection, -EAGAIN on
+     * timeout. Polls: waiting in the kernel would take memory from the resource pool. */
+    int receive(uint8_t *buffer, size_t size, int timeoutMs)
+    {
+        for (int waited = 0;; waited += 10) {
+            int received = zsock_recv(_socket, buffer, size, ZSOCK_MSG_DONTWAIT);
+            if (received >= 0) {
+                return received;
+            }
+            if (errno != EAGAIN) {
+                return -errno;
+            }
+            if (waited >= timeoutMs) {
+                return -EAGAIN;
+            }
+            k_sleep(K_MSEC(10));
+        }
+    }
+};
+
+/* longer than the server waits for a request to arrive in full */
+#define RESPONSE_TIMEOUT_MS (CONFIG_THINGSET_PLUS_PLUS_SOCKET_SERVER_REQUEST_TIMEOUT + 1000)
+
+/* Returns its length */
+template <size_t Elements>
+static size_t encodeLargeUpdate(uint8_t *request, size_t size, const std::array<float, Elements> &values)
+{
+    request[0] = (uint8_t)ThingSetBinaryRequestType::update;
+    FixedDepthThingSetBinaryEncoder encoder(request + 1, size - 1);
+    zassert_true(encoder.encode("") && encoder.encodeMapStart() && encoder.encode("largeArray")
+                 && encoder.encode(values) && encoder.encodeMapEnd());
+    return 1 + encoder.getEncodedLength();
+}
+
+static uint8_t rawRequest[2048];
+
+static void expectServerAnswers()
+{
+    ThingSetSocketClientTransport transport(SERVER_ADDRESS);
+    ThingSetClient client(transport, clientRxBuffer, clientTxBuffer);
+    zassert_true(client.connect());
+    float value;
+    zassert_true(client.get(0x300, value).success());
+    zassert_equal(24.0f, value);
+}
+
+ZTEST_USER(ZephyrIp, test_request_in_pieces)
+{
+    RawClient client;
+    zassert_true(client.connect());
+
+    int round = 0;
+    LargeArray values;
+    size_t length = encodeLargeUpdate(rawRequest, sizeof(rawRequest), values);
+    const size_t cuts[][2] = {
+        { 1, length },          /* the type alone */
+        { 2, length },          /* the endpoint, and none of what to update */
+        { 300, length },        /* in the middle of the array */
+        { length - 1, length }, /* all but the last byte */
+        { 100, 500 },           /* three pieces */
+    };
+    for (auto &cut : cuts) {
+        round++;
+        for (size_t i = 0; i < values.size(); i++) {
+            values[i] = 0.5f * i + round;
+        }
+        zassert_equal(length, encodeLargeUpdate(rawRequest, sizeof(rawRequest), values));
+
+        zassert_true(client.send(rawRequest, cut[0]));
+        k_sleep(K_MSEC(50));
+        zassert_true(client.send(rawRequest + cut[0], cut[1] - cut[0]));
+        if (cut[1] < length) {
+            k_sleep(K_MSEC(50));
+            zassert_true(client.send(rawRequest + cut[1], length - cut[1]));
+        }
+
+        uint8_t response[16];
+        int received = client.receive(response, sizeof(response), RESPONSE_TIMEOUT_MS);
+        zassert_true(received >= 1, "round %d: %d", round, received);
+        zassert_equal(ThingSetStatusCode::changed, response[0], "round %d: status 0x%x", round, response[0]);
+        for (size_t i = 0; i < values.size(); i++) {
+            zassert_equal(values[i], largeArray[i], "round %d: element %d differs", round, (int)i);
+        }
+        /* one response to one request */
+        zassert_equal(-EAGAIN, client.receive(response, sizeof(response), 100), "round %d", round);
+    }
+}
+
+/* Nothing says where a request that is not binary would end */
+ZTEST_USER(ZephyrIp, test_request_that_is_not_binary_is_not_waited_for)
+{
+    RawClient client;
+    zassert_true(client.connect());
+
+    const char request[] = "?totalVoltage";
+    zassert_true(client.send((const uint8_t *)request, strlen(request)));
+    uint8_t response[64];
+    zassert_true(client.receive(response, sizeof(response), CONFIG_THINGSET_PLUS_PLUS_SOCKET_SERVER_REQUEST_TIMEOUT / 2)
+                 >= 1);
+}
+
+/* The client is told and the connection closed: no telling where its next request starts */
+ZTEST_USER(ZephyrIp, test_request_never_finished)
+{
+    LargeArray before;
+    for (size_t i = 0; i < before.size(); i++) {
+        before[i] = -1.0f * i;
+    }
+    largeArray = before;
+
+    LargeArray values = {};
+    size_t length = encodeLargeUpdate(rawRequest, sizeof(rawRequest), values);
+    {
+        RawClient client;
+        zassert_true(client.connect());
+        zassert_true(client.send(rawRequest, length / 2));
+
+        uint8_t response[16];
+        int received = client.receive(response, sizeof(response), RESPONSE_TIMEOUT_MS);
+        zassert_equal(1, received, "%d", received);
+        zassert_equal(ThingSetStatusCode::requestIncomplete, response[0], "status 0x%x", response[0]);
+        zassert_equal(0, client.receive(response, sizeof(response), RESPONSE_TIMEOUT_MS), "connection still open");
+    }
+    for (size_t i = 0; i < before.size(); i++) {
+        zassert_equal(before[i], largeArray[i], "element %d was changed", (int)i);
+    }
+    expectServerAnswers();
+}
+
+ZTEST_USER(ZephyrIp, test_request_longer_than_the_receive_buffer)
+{
+    LargeArray before;
+    for (size_t i = 0; i < before.size(); i++) {
+        before[i] = 2.0f * i;
+    }
+    largeArray = before;
+
+    static std::array<float, 300> tooMany;
+    size_t length = encodeLargeUpdate(rawRequest, sizeof(rawRequest), tooMany);
+    zassert_true(length > CONFIG_THINGSET_PLUS_PLUS_SOCKET_SERVER_RX_BUFFER_SIZE);
+    {
+        RawClient client;
+        zassert_true(client.connect());
+        zassert_true(client.send(rawRequest, length));
+
+        uint8_t response[16];
+        int received = client.receive(response, sizeof(response), RESPONSE_TIMEOUT_MS);
+        zassert_equal(1, received, "%d", received);
+        zassert_equal(ThingSetStatusCode::requestTooLarge, response[0], "status 0x%x", response[0]);
+        zassert_equal(0, client.receive(response, sizeof(response), RESPONSE_TIMEOUT_MS), "connection still open");
+    }
+    for (size_t i = 0; i < before.size(); i++) {
+        zassert_equal(before[i], largeArray[i], "element %d was changed", (int)i);
+    }
+    expectServerAnswers();
+}
+
+/* More clients, one after another, than the server takes at once */
 ZTEST_USER(ZephyrIp, test_clients_one_after_another)
 {
     for (int i = 0; i < THINGSET_SERVER_MAX_CLIENTS + 4; i++) {

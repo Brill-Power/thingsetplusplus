@@ -446,6 +446,68 @@ TEST(SocketIpClientServer, UnrecognisedRequestGetsBadRequest)
     close(sock);
 }
 
+// binary update of the root: the ID 0x300 to 25.0
+static const uint8_t updateTo25[] = { (uint8_t)ThingSetBinaryRequestType::update, 0x00, 0xa1, 0x19, 0x03, 0x00, 0xfa, 0x41, 0xc8, 0x00, 0x00 };
+
+TEST(SocketIpClientServer, RequestInPiecesIsHandledOnceWhole)
+{
+    ThingSetReadWriteProperty<float> totalVoltage { 0x300, 0, "totalVoltage", 24.0f };
+    ThingSetSocketServerTransport serverTransport;
+    auto server = ThingSetServerBuilder::build(serverTransport);
+    ASSERT_TRUE(server.listen());
+    std::this_thread::sleep_for(std::chrono::milliseconds(125));
+
+    int sock = connectRaw();
+    ASSERT_GE(sock, 0);
+    setReceiveTimeout(sock, 3);
+
+    for (size_t cut = 1; cut < sizeof(updateTo25); cut++) {
+        totalVoltage = 24.0f;
+        ASSERT_EQ((ssize_t)cut, send(sock, updateTo25, cut, 0));
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        ASSERT_EQ(24.0f, totalVoltage.getValue()) << "handled with " << cut << " bytes of it";
+        ASSERT_EQ((ssize_t)(sizeof(updateTo25) - cut), send(sock, updateTo25 + cut, sizeof(updateTo25) - cut, 0));
+
+        uint8_t response[64];
+        ASSERT_GE(recv(sock, response, sizeof(response), 0), 1) << "cut at " << cut;
+        ASSERT_EQ(ThingSetStatusCode::changed, (ThingSetStatusCode)response[0]) << "cut at " << cut;
+        ASSERT_EQ(25.0f, totalVoltage.getValue());
+    }
+
+    close(sock);
+}
+
+/// The connection is closed: no telling where the client's next request would start.
+TEST(SocketIpClientServer, RequestNeverFinishedIsRefused)
+{
+    ThingSetReadWriteProperty<float> totalVoltage { 0x300, 0, "totalVoltage", 24.0f };
+    ThingSetSocketServerTransport serverTransport;
+    auto server = ThingSetServerBuilder::build(serverTransport);
+    ASSERT_TRUE(server.listen());
+    std::this_thread::sleep_for(std::chrono::milliseconds(125));
+
+    int sock = connectRaw();
+    ASSERT_GE(sock, 0);
+    setReceiveTimeout(sock, 3);
+
+    ASSERT_EQ(8, send(sock, updateTo25, 8, 0));
+    uint8_t response[64];
+    ASSERT_EQ(1, recv(sock, response, sizeof(response), 0));
+    ASSERT_EQ(ThingSetStatusCode::requestIncomplete, (ThingSetStatusCode)response[0]);
+    ASSERT_EQ(0, recv(sock, response, sizeof(response), 0));
+    ASSERT_EQ(24.0f, totalVoltage.getValue());
+    close(sock);
+
+    sock = connectRaw();
+    ASSERT_GE(sock, 0);
+    setReceiveTimeout(sock, 3);
+    ASSERT_EQ((ssize_t)sizeof(updateTo25), send(sock, updateTo25, sizeof(updateTo25), 0));
+    ASSERT_GE(recv(sock, response, sizeof(response), 0), 1);
+    ASSERT_EQ(ThingSetStatusCode::changed, (ThingSetStatusCode)response[0]);
+    ASSERT_EQ(25.0f, totalVoltage.getValue());
+    close(sock);
+}
+
 /// Publishing needs the bound publish socket, so it fails until the server is
 /// listening.
 TEST(SocketIpClientServer, PublishFailsBeforeListen)
