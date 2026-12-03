@@ -66,9 +66,7 @@ jobs:
           zephyr/scripts/twister -T thingsetplusplus/tests/zephyr/can -p native_sim/native/64 -v -v
           zephyr/scripts/twister -T thingsetplusplus/tests/zephyr/isotp_fast -p native_sim/native/64 -v -v
           zephyr/scripts/twister -T thingsetplusplus/tests/zephyr/ip -p native_sim/native/64 -v -v
-          # In user mode, on an emulated Cortex-M55: the native targets have no user mode,
-          # and this one has a memory protection unit, which stops a thread that reaches
-          # into memory that is not its own
+          # The native targets have no user mode; this one has a memory protection unit
           zephyr/scripts/twister -T thingsetplusplus/tests/zephyr/can -T thingsetplusplus/tests/zephyr/ip -T thingsetplusplus/tests/zephyr/userspace -T thingsetplusplus/tests/zephyr/persistence -p mps3/corstone300/an547 -v -v
           west build -p -b native_posix/native/64 thingsetplusplus/tests/zephyr/persistence -T thingset++.ZephyrPersistence
           zephyr/scripts/twister -T thingsetplusplus/tests/zephyr/persistence -p native_posix/native/64 -v -v

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* The board has no EEPROM: one that is simulated in memory stands in for it */
+/* No EEPROM: a simulated one stands in */
 / {
 	chosen {
 		thingset,eeprom = &eeprom0;
