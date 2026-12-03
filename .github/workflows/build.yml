@@ -53,7 +53,7 @@ jobs:
         uses: zephyrproject-rtos/action-zephyr-setup@v1
         with:
           app-path: thingsetplusplus
-          toolchains: x86_64-zephyr-elf
+          toolchains: x86_64-zephyr-elf:arm-zephyr-eabi
 
       - name: Run Zephyr Tests
         # Zephyr 4.1's FindZephyr-sdk.cmake fails to parse under CMake >= 4
@@ -66,6 +66,10 @@ jobs:
           zephyr/scripts/twister -T thingsetplusplus/tests/zephyr/can -p native_sim/native/64 -v -v
           zephyr/scripts/twister -T thingsetplusplus/tests/zephyr/isotp_fast -p native_sim/native/64 -v -v
           zephyr/scripts/twister -T thingsetplusplus/tests/zephyr/ip -p native_sim/native/64 -v -v
+          # In user mode, on an emulated Cortex-M55: the native targets have no user mode,
+          # and this one has a memory protection unit, which stops a thread that reaches
+          # into memory that is not its own
+          zephyr/scripts/twister -T thingsetplusplus/tests/zephyr/can -T thingsetplusplus/tests/zephyr/ip -T thingsetplusplus/tests/zephyr/userspace -T thingsetplusplus/tests/zephyr/persistence -p mps3/corstone300/an547 -v -v
           west build -p -b native_posix/native/64 thingsetplusplus/tests/zephyr/persistence -T thingset++.ZephyrPersistence
           zephyr/scripts/twister -T thingsetplusplus/tests/zephyr/persistence -p native_posix/native/64 -v -v
 
