@@ -89,7 +89,7 @@ void ThingSetZephyrCanInterface::onAddressDiscoverReceived(const can_frame *, vo
     self->claimAddress(self->_nodeAddress);
 }
 
-/* Waits for another node to be heard claiming the address. There is no kernel object
+/* Waits for a claim of the address from another node. There is no kernel object
  * to wait on (see bindLock), hence the looking again every so often. */
 bool ThingSetZephyrCanInterface::waitForAddressInUse(k_timeout_t timeout)
 {

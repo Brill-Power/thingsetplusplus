@@ -26,7 +26,7 @@ config THINGSET_PLUS_PLUS_CAN_RECEIVER_THREAD_STACK_SIZE
 	default 768
 	help
 	  The thread hands received frames to their handlers, among them the
-	  callback that an application sets to hear of address claims: that
+	  callback that an application sets to be told of address claims: that
 	  runs on this stack.
 
 config THINGSET_PLUS_PLUS_CAN_RECEIVER_THREAD_PRIORITY

@@ -423,7 +423,7 @@ ZTEST(ZephyrClientServer, test_address_is_defended)
     zassert_equal(8, can_dlc_to_bytes(frame.dlc));
 }
 
-/* The claims of other nodes are passed on to whoever asked to hear of them */
+/* The claims of other nodes are passed on to whoever asked to be told of them */
 static std::atomic<int> claimsHeard;
 static std::atomic<int> claimHeardFrom;
 

@@ -58,7 +58,7 @@ protected:
         virtual void runListener() = 0;
         virtual const CanID &getCanIdForFilter() const = 0;
 
-        /// @brief Waits for the next frame. For the listener's thread.
+        /// @brief Waits for the next frame. To be called by the listener thread.
         can_frame nextFrame()
         {
             can_frame frame;
