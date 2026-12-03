@@ -99,6 +99,13 @@ memory protection fault in user mode.
   receives from. With user mode that heap can be much smaller than without
   (`CONFIG_COMMON_LIBC_MALLOC_ARENA_SIZE`).
 
+### 6. Leave room for the kernel object table
+
+Zephyr sizes its table of kernel objects in one link pass and generates it again in the
+next, where it can come out 256 bytes larger. The link then fails with "did not reserve
+enough space for kobject rodata": set `CONFIG_KOBJECT_RODATA_AREA_EXTRA_BYTES=272` (the
+default is 16).
+
 ## What a thread gets that has not been given a transport
 
 A user thread that uses the CAN transport without the call above is ended by the
