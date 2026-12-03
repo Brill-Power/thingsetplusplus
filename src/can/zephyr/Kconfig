@@ -21,6 +21,33 @@ config THINGSET_PLUS_PLUS_CAN_REPORT_SEND_TIMEOUT
 	  Timeout in milliseconds to wait for a report frame to have been sent.
 	  If it has not been by then, publishing fails.
 
+config THINGSET_PLUS_PLUS_CAN_RECEIVER_THREAD_STACK_SIZE
+	int "Stack size of the CAN receiver thread"
+	default 768
+	help
+	  The thread hands received frames to their handlers, among them the
+	  callback that an application sets to be told of address claims: that
+	  runs on this stack.
+
+config THINGSET_PLUS_PLUS_CAN_RECEIVER_THREAD_PRIORITY
+	int "Priority of the CAN receiver thread"
+	default 5
+	range 0 NUM_PREEMPT_PRIORITIES
+	help
+	  Preemptible priority of the thread that hands received CAN frames
+	  to their handlers.
+
+config THINGSET_PLUS_PLUS_CAN_RECEIVER_MAX_FILTERS
+	int "Number of CAN filters that the receiver thread can serve"
+	default 4
+	help
+	  An interface needs two for address claim, and a third while it
+	  binds.
+
+config THINGSET_PLUS_PLUS_CAN_RECEIVER_QUEUE_DEPTH
+	int "Number of CAN frames that can wait, per filter, to be handled"
+	default 4
+
 config THINGSET_PLUS_PLUS_CAN_SENDER_THREAD_STACK_SIZE
 	int "Stack size of the CAN sender thread"
 	default 512

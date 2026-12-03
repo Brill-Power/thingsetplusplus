@@ -40,6 +40,20 @@ static inline bool isotp_fast_addr_equal(struct isotp_fast_addr *left,
 static struct isotp_fast_send_ctx send_ctxs[CONFIG_ISOTP_FAST_TX_BUF_COUNT];
 static struct isotp_fast_recv_ctx recv_ctxs[CONFIG_ISOTP_FAST_RX_BUF_COUNT];
 
+#ifdef ISOTP_FAST_RECEIVE_QUEUE
+/* The queues are set up at build time: an unprivileged thread cannot set one up */
+#define ISOTP_FAST_RECV_CTX_INIT(i, _)                                                              \
+    {                                                                                               \
+        .recv_queue = Z_MSGQ_INITIALIZER(recv_ctxs[i].recv_queue, (char *)recv_ctxs[i].recv_queue_pool, \
+                                         sizeof(struct net_buf *),                                  \
+                                         CONFIG_ISOTP_FAST_RX_MAX_PACKET_COUNT),                    \
+    }
+
+static struct isotp_fast_recv_ctx recv_ctxs[] = {
+    LISTIFY(CONFIG_ISOTP_FAST_RX_BUF_COUNT, ISOTP_FAST_RECV_CTX_INIT, (, ))
+};
+#endif
+
 /* Guards the lists of transfers of the bound contexts, which isotp_fast_send() adds to
  * from the caller's thread. Never held while a callback runs. */
 static K_MUTEX_DEFINE(ctx_lock);
@@ -133,9 +147,18 @@ static void cancel_recv_work(struct isotp_fast_recv_ctx *rctx)
 }
 
 #ifdef CONFIG_ISOTP_FAST_BLOCKING_RECEIVE
-/* Memory slab to hold blocking receive contexts */
-K_MEM_SLAB_DEFINE(isotp_recv_await_ctx_slab, sizeof(struct isotp_fast_recv_await_ctx),
-                  CONFIG_ISOTP_FAST_RX_BUF_COUNT, 4);
+/* The contexts of the callers of isotp_fast_recv() that are waiting for a message */
+static struct isotp_fast_recv_await_ctx await_ctxs[CONFIG_ISOTP_FAST_RX_BUF_COUNT];
+
+static struct isotp_fast_recv_await_ctx *alloc_await_ctx(void)
+{
+    for (size_t i = 0; i < ARRAY_SIZE(await_ctxs); i++) {
+        if (atomic_cas(&await_ctxs[i].in_use, 0, 1)) {
+            return &await_ctxs[i];
+        }
+    }
+    return NULL;
+}
 #endif
 
 /**
@@ -313,7 +336,6 @@ static inline void free_recv_ctx(struct isotp_fast_recv_ctx *rctx)
     drain_recv_queue(rctx);
     frag_free(rctx->frag);
     k_msgq_purge(&rctx->recv_queue);
-    k_msgq_cleanup(&rctx->recv_queue);
 #else
     frag_free(rctx->buffer);
 #endif
@@ -446,9 +468,8 @@ static int get_recv_ctx(struct isotp_fast_ctx *ctx, struct isotp_fast_addr rx_ad
         context->error = 0;
         atomic_clear(&context->pending_cb);
     #ifdef ISOTP_FAST_RECEIVE_QUEUE
-        k_msgq_init(&context->recv_queue, (char *)context->recv_queue_pool, sizeof(struct net_buf *),
-                    CONFIG_ISOTP_FAST_RX_MAX_PACKET_COUNT);
-        LOG_DBG("Queue of length %d created", k_msgq_num_free_get(&context->recv_queue));
+        /* emptied when the context was last freed */
+        k_msgq_purge(&context->recv_queue);
     #endif
         timer_stop(&context->timer);
         k_mutex_lock(&ctx_lock, K_FOREVER);
@@ -995,6 +1016,17 @@ struct isotp_fast_rx_queue
 };
 
 static struct isotp_fast_rx_queue rx_queues[CONFIG_ISOTP_FAST_MAX_BINDINGS];
+
+/* The queues are set up at build time: an unprivileged thread cannot set one up */
+#define ISOTP_FAST_RX_QUEUE_INIT(i, _)                                                    \
+    {                                                                                     \
+        .msgq = Z_MSGQ_INITIALIZER(rx_queues[i].msgq, (char *)rx_queues[i].frames,        \
+                                   sizeof(struct can_frame), CONFIG_ISOTP_FAST_RX_QUEUE_DEPTH), \
+    }
+
+static struct isotp_fast_rx_queue rx_queues[] = {
+    LISTIFY(CONFIG_ISOTP_FAST_MAX_BINDINGS, ISOTP_FAST_RX_QUEUE_INIT, (, ))
+};
 /* guards the assignment of queues to contexts, and the processing of a frame */
 static K_MUTEX_DEFINE(rx_queues_lock);
 
@@ -1142,10 +1174,6 @@ static struct isotp_fast_rx_queue *acquire_rx_queue(struct isotp_fast_ctx *ctx)
     k_mutex_lock(&rx_queues_lock, K_FOREVER);
 
     if (!isotp_fast_thread_started) {
-        for (size_t i = 0; i < ARRAY_SIZE(rx_queues); i++) {
-            k_msgq_init(&rx_queues[i].msgq, (char *)rx_queues[i].frames, sizeof(struct can_frame),
-                        ARRAY_SIZE(rx_queues[i].frames));
-        }
         k_thread_create(&isotp_fast_thread, isotp_fast_thread_stack,
                         K_THREAD_STACK_SIZEOF(isotp_fast_thread_stack), isotp_fast_thread_main,
                         NULL, NULL, NULL, K_PRIO_PREEMPT(CONFIG_ISOTP_FAST_THREAD_PRIORITY), 0,
@@ -1487,7 +1515,7 @@ static void free_recv_await_ctx(struct isotp_fast_ctx *ctx, struct isotp_fast_re
     if (actx->rctx) {
         free_recv_ctx(actx->rctx);
     }
-    k_mem_slab_free(&isotp_recv_await_ctx_slab, actx);
+    atomic_clear(&actx->in_use);
 }
 #endif
 
@@ -1628,8 +1656,8 @@ int isotp_fast_recv(struct isotp_fast_ctx *ctx, struct can_filter sender, uint8_
 
     if (!found) {
         LOG_DBG("Creating new await context matching sender %x:%x", sender.id, sender.mask);
-        int err = k_mem_slab_alloc(&isotp_recv_await_ctx_slab, (void **)&actx, K_NO_WAIT);
-        if (err != 0) {
+        actx = alloc_await_ctx();
+        if (actx == NULL) {
             k_mutex_unlock(&work_lock);
             return ISOTP_NO_CTX_LEFT;
         }

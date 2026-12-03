@@ -5,6 +5,7 @@
  */
 #pragma once
 
+#include <atomic>
 #include <functional>
 #include <thingset++/can/CanID.hpp>
 #include <zephyr/kernel.h>
@@ -22,7 +23,8 @@ class ThingSetZephyrCanRequestResponseContext {
 private:
     ThingSetZephyrCanInterface &_canInterface;
     isotp_fast_ctx _requestResponseContext;
-    k_sem _lock;
+    /// @brief Set while a received message is handled, which uses both buffers.
+    std::atomic<bool> _busy;
     uint8_t *_rxBuffer;
     size_t _rxBufferSize;
     uint8_t *_txBuffer;
@@ -34,11 +36,10 @@ public:
     ThingSetZephyrCanRequestResponseContext(ThingSetZephyrCanInterface &zephyrCanInterface,
                                             std::array<uint8_t, RxSize> &rxStorage,
                                             std::array<uint8_t, TxSize> &txStorage)
-        : _canInterface(zephyrCanInterface), _rxBuffer(rxStorage.data()), _rxBufferSize(RxSize),
+        : _canInterface(zephyrCanInterface), _busy(false), _rxBuffer(rxStorage.data()), _rxBufferSize(RxSize),
           _txBuffer(txStorage.data()), _txBufferSize(TxSize)
     {
         _requestResponseContext.filter_id = THINGSET_PLUS_PLUS_ZEPHYR_CAN_FILTER_ID_NONE;
-        k_sem_init(&_lock, 1, 1);
     }
     ~ThingSetZephyrCanRequestResponseContext();
 
