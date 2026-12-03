@@ -9,8 +9,8 @@
 
 /**
  * @file
- * The kernel objects of the CAN transport: see can_kernel_objects.c for why they are
- * here. Users of a pooled object keep its state in an array of their own, by index.
+ * The kernel objects of the CAN transport. Users of a pooled object keep its state in an
+ * array of their own, by index.
  */
 
 #include <canbus/can_sender.h>

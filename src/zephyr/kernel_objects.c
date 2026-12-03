@@ -32,11 +32,9 @@
 #define CAN_SIZE 0
 #endif
 
-/* The handler thread of a server waits on the sockets of all its clients, and the accept
- * thread and the thread of a subscription on a socket each, with poll(): the kernel
- * works on a copy of the sockets that are waited on. It does the same with the value of
- * an option that is set on a socket, which is an integer when a server is told to
- * listen. */
+/* poll() copies its list of sockets into the pool: one per client for the handler thread,
+ * one each for the accept and subscription threads. setsockopt() copies the option value,
+ * an int, when listen() sets up keep-alive. */
 #ifdef CONFIG_THINGSET_PLUS_PLUS_BACKEND_SOCKET
 #define IP_SIZE                                                                                                        \
     (COPY_SIZE(THINGSET_IP_SERVER_MAX_CLIENTS * THINGSET_IP_POLL_ENTRY_SIZE)                                           \
@@ -45,7 +43,8 @@
 #define IP_SIZE 0
 #endif
 
-/* What the heap needs for itself, with a little to spare */
+/* The heap's own header, bucket list and end marker: 52 to 80 bytes, by word size and
+ * CONFIG_SYS_HEAP_RUNTIME_STATS */
 #define RESOURCE_HEAP_OVERHEAD 96
 
 K_HEAP_DEFINE(thingset_resource_heap, CAN_SIZE + IP_SIZE + RESOURCE_HEAP_OVERHEAD);

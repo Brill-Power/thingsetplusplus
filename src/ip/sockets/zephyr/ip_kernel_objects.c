@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* The kernel objects of the IP transport. See can_kernel_objects.c for why they are here. */
+/* The kernel objects of the IP transport. To be used from user mode they must be globals,
+ * outside the memory that user threads can access. */
 
 #include "ip_kernel_objects.h"
 
