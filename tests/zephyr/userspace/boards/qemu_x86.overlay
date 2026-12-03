@@ -8,6 +8,8 @@
 / {
 	chosen {
 		zephyr,canbus = &can_loopback0;
+		/* the simulated EEPROM of the board */
+		thingset,eeprom = &eeprom0;
 	};
 
 	can_loopback0: can_loopback0 {
