@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include "can_kernel_objects.h"
+#include "can_thread.h"
 #include <canbus/can_listener.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/atomic.h>
@@ -11,11 +13,13 @@
 
 LOG_MODULE_REGISTER(can_listener, CONFIG_THINGSET_PLUS_PLUS_LOG_LEVEL);
 
+/*
+ * A listener. Its thread, the stack of the thread and the queue that the driver puts
+ * the frames in are those of the same index in can_listener_threads,
+ * can_listener_stacks and can_listener_msgqs.
+ */
 struct can_listener_slot
 {
-    struct k_msgq msgq;
-    struct can_frame frames[CONFIG_THINGSET_PLUS_PLUS_CAN_SUBSCRIPTION_QUEUE_DEPTH];
-    struct k_thread thread;
     atomic_t in_use;
     const struct device *dev;
     int driver_filter_id;
@@ -24,21 +28,6 @@ struct can_listener_slot
 };
 
 static struct can_listener_slot can_listener_slots[CONFIG_THINGSET_PLUS_PLUS_CAN_MAX_SUBSCRIPTIONS];
-
-/* the queues are set up at build time: an unprivileged thread cannot set one up */
-#define CAN_LISTENER_SLOT_INIT(i, _)                                                                \
-    {                                                                                               \
-        .msgq = Z_MSGQ_INITIALIZER(can_listener_slots[i].msgq, (char *)can_listener_slots[i].frames, \
-                                   sizeof(struct can_frame),                                        \
-                                   CONFIG_THINGSET_PLUS_PLUS_CAN_SUBSCRIPTION_QUEUE_DEPTH),         \
-    }
-
-static struct can_listener_slot can_listener_slots[] = {
-    LISTIFY(CONFIG_THINGSET_PLUS_PLUS_CAN_MAX_SUBSCRIPTIONS, CAN_LISTENER_SLOT_INIT, (, ))
-};
-
-static K_THREAD_STACK_ARRAY_DEFINE(can_listener_stacks, CONFIG_THINGSET_PLUS_PLUS_CAN_MAX_SUBSCRIPTIONS,
-                                   CONFIG_THINGSET_PLUS_PLUS_CAN_SUBSCRIPTION_THREAD_STACK_SIZE);
 
 static void can_listener_main(void *p1, void *p2, void *p3)
 {
@@ -60,11 +49,11 @@ int can_listener_start(const struct device *dev, const struct can_filter *filter
             continue;
         }
 
-        k_msgq_purge(&slot->msgq);
+        k_msgq_purge(&can_listener_msgqs[i]);
         slot->dev = dev;
         slot->entry = entry;
         slot->user_data = user_data;
-        slot->driver_filter_id = can_add_rx_filter_msgq(dev, &slot->msgq, filter);
+        slot->driver_filter_id = can_add_rx_filter_msgq(dev, &can_listener_msgqs[i], filter);
         if (slot->driver_filter_id < 0) {
             int error = slot->driver_filter_id;
 
@@ -72,10 +61,15 @@ int can_listener_start(const struct device *dev, const struct can_filter *filter
             return error;
         }
 
-        k_thread_create(&slot->thread, can_listener_stacks[i],
-                        K_THREAD_STACK_SIZEOF(can_listener_stacks[i]), can_listener_main, slot, NULL,
-                        NULL, CONFIG_THINGSET_PLUS_PLUS_CAN_SUBSCRIPTION_THREAD_PRIORITY, 0, K_NO_WAIT);
-        k_thread_name_set(&slot->thread, "can_listener");
+        int error = can_thread_start(&can_listener_threads[i], can_listener_stacks[i],
+                                     K_THREAD_STACK_SIZEOF(can_listener_stacks[i]), can_listener_main, slot,
+                                     CONFIG_THINGSET_PLUS_PLUS_CAN_SUBSCRIPTION_THREAD_PRIORITY,
+                                     "can_listener");
+        if (error != 0) {
+            can_remove_rx_filter(slot->dev, slot->driver_filter_id);
+            atomic_clear(&slot->in_use);
+            return error;
+        }
         return (int)i;
     }
 
@@ -88,7 +82,7 @@ int can_listener_receive(int id, struct can_frame *frame, k_timeout_t timeout)
     if (id < 0 || id >= (int)ARRAY_SIZE(can_listener_slots)) {
         return -EINVAL;
     }
-    return k_msgq_get(&can_listener_slots[id].msgq, frame, timeout);
+    return k_msgq_get(&can_listener_msgqs[id], frame, timeout);
 }
 
 void can_listener_stop(int id)
@@ -101,8 +95,8 @@ void can_listener_stop(int id)
 
     if (atomic_get(&slot->in_use)) {
         can_remove_rx_filter(slot->dev, slot->driver_filter_id);
-        k_thread_abort(&slot->thread);
-        k_msgq_purge(&slot->msgq);
+        k_thread_abort(&can_listener_threads[id]);
+        k_msgq_purge(&can_listener_msgqs[id]);
         atomic_clear(&slot->in_use);
     }
 }

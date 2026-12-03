@@ -5,24 +5,22 @@
  */
 #include "thingset++/can/zephyr/ThingSetZephyrCanClientTransport.hpp"
 #include "thingset++/internal/logging.hpp"
+#include "can_kernel_objects.h"
 
 namespace ThingSet::Can::Zephyr {
 
-/* The semaphores on which client transports wait for their response. A transport needs
- * an ISO-TP binding to be of any use, so there are as many as there can be bindings. */
-static k_sem responseSemaphores[CONFIG_ISOTP_FAST_MAX_BINDINGS];
-static std::atomic<bool> responseSemaphoreUsed[CONFIG_ISOTP_FAST_MAX_BINDINGS];
+/* which of thingset_can_response_sems are taken */
+static std::atomic<bool> responseSemaphoreUsed[ARRAY_SIZE(thingset_can_response_sems)];
 
 bool ThingSetZephyrCanClientTransport::ResponseSemaphore::acquire()
 {
     if (semaphore != nullptr) {
         return true;
     }
-    for (size_t i = 0; i < ARRAY_SIZE(responseSemaphores); i++) {
+    for (size_t i = 0; i < ARRAY_SIZE(thingset_can_response_sems); i++) {
         bool expected = false;
         if (responseSemaphoreUsed[i].compare_exchange_strong(expected, true)) {
-            semaphore = &responseSemaphores[i];
-            k_sem_init(semaphore, 0, 1);
+            semaphore = &thingset_can_response_sems[i];
             return true;
         }
     }
@@ -32,7 +30,7 @@ bool ThingSetZephyrCanClientTransport::ResponseSemaphore::acquire()
 ThingSetZephyrCanClientTransport::ResponseSemaphore::~ResponseSemaphore()
 {
     if (semaphore != nullptr) {
-        responseSemaphoreUsed[semaphore - responseSemaphores] = false;
+        responseSemaphoreUsed[semaphore - thingset_can_response_sems] = false;
     }
 }
 

@@ -8,6 +8,7 @@
 #include <zephyr/logging/log.h>
 #include <zephyr/ztest_error_hook.h>
 
+#include "partition.hpp"
 #include <thingset++/ThingSet.hpp>
 #include <thingset++/ThingSetServer.hpp>
 #include <array>
@@ -130,11 +131,21 @@ ZTEST_USER(ZephyrUserspace, test_kernel_memory_is_protected)
     zassert_unreachable("read of kernel memory from user mode did not fault");
 }
 
+void addThingSetPartition()
+{
+    static bool added;
+
+    if (!added) {
+        int result = k_mem_domain_add_partition(&k_mem_domain_default, &thingset_partition);
+        zassert_equal(0, result, "failed to add partition: %d", result);
+        added = true;
+    }
+}
+
 static void *testSetup(void)
 {
-    /* runs privileged: let the user-mode test thread reach the ThingSet++ globals */
-    int result = k_mem_domain_add_partition(&k_mem_domain_default, &thingset_partition);
-    zassert_equal(0, result, "failed to add partition: %d", result);
+    /* runs privileged */
+    addThingSetPartition();
     return nullptr;
 }
 

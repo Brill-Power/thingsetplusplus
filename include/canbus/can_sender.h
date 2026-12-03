@@ -21,44 +21,31 @@ extern "C" {
 #endif
 
 /**
- * Called when a frame handed over with @ref can_sender_submit has been dealt with.
- * Runs in the sender thread, and must not block it.
+ * Runs in the sender thread: must not block.
  *
  * @param error 0 if the frame was sent, otherwise the error from can_send().
- * @param user_data As passed to @ref can_sender_submit.
  */
 typedef void (*can_sender_callback_t)(int error, void *user_data);
 
 /**
- * Hands a frame over for sending and returns without waiting for it to be sent.
+ * Queues a frame for sending. The callback, which may be NULL, is called only if 0 is
+ * returned.
  *
- * @param dev The CAN device to send the frame on.
- * @param frame The frame, which is copied.
- * @param callback Called once the frame has been sent or has failed. May be NULL.
- * @param user_data Passed to the callback.
- *
- * @retval 0 if the frame was accepted. The callback will be called.
- * @retval -EAGAIN if too many frames are waiting already. The callback will not be
- *         called.
+ * @retval 0 if the frame was queued
+ * @retval -EAGAIN if the queue is full
+ * @retval -EPERM if the caller is a user thread of lower priority than the sender's
  */
 int can_sender_submit(const struct device *dev, const struct can_frame *frame,
                       can_sender_callback_t callback, void *user_data);
 
 /**
- * Sends a frame and waits for it to have been sent, but no longer than the timeout.
+ * Sends a frame and waits for it to be sent. A frame not sent in time stays queued.
  *
- * A frame that was not sent in time is not withdrawn: it stays in line, and goes out
- * if and when the bus allows it.
- *
- * @param dev The CAN device to send the frame on.
- * @param frame The frame, which is copied.
- * @param timeout How long to wait.
- *
- * @retval 0 if the frame was sent.
- * @retval -EAGAIN if it was not sent in time.
- * @retval -EBUSY if too many callers are waiting already, typically for frames that
- *         cannot be sent, or too many frames are waiting.
- * @retval other The error from can_send().
+ * @retval 0 if the frame was sent
+ * @retval -EAGAIN if it was not sent in time
+ * @retval -EBUSY if too many callers or frames are waiting
+ * @retval -EPERM if the caller is a user thread of lower priority than the sender's
+ * @retval other The error from can_send()
  */
 int can_sender_send(const struct device *dev, const struct can_frame *frame, k_timeout_t timeout);
 

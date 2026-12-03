@@ -10,6 +10,7 @@
 #include "thingset++/can/CanID.hpp"
 #include "thingset++/can/zephyr/CanFrame.hpp"
 #include "thingset++/internal/logging.hpp"
+#include "can_kernel_objects.h"
 #include <canbus/can_receiver.h>
 #include <canbus/can_sender.h>
 #include <chrono>
@@ -39,10 +40,6 @@ bool ThingSetZephyrCanStubInterface::bind(uint8_t nodeAddress)
     _isBound = true;
     return true;
 }
-
-/* One interface binds at a time. Not a member of the class: a kernel object has to be
- * known to the build, which one inside an object of the application's is not. */
-K_MUTEX_DEFINE(bindLock);
 
 ThingSetZephyrCanInterface::ThingSetZephyrCanInterface(const device *const canDevice)
     : _ThingSetZephyrCanInterface(canDevice), _addressInUse(false), _claimFilterId(-1), _discoverFilterId(-1)
@@ -89,8 +86,8 @@ void ThingSetZephyrCanInterface::onAddressDiscoverReceived(const can_frame *, vo
     self->claimAddress(self->_nodeAddress);
 }
 
-/* Waits for a claim of the address from another node. There is no kernel object
- * to wait on (see bindLock), hence the looking again every so often. */
+/* Polls: an interface cannot have a kernel object of its own to wait on (see
+ * can_kernel_objects.c). */
 bool ThingSetZephyrCanInterface::waitForAddressInUse(k_timeout_t timeout)
 {
     const int64_t end = k_uptime_ticks() + timeout.ticks;
@@ -158,7 +155,7 @@ struct MutexGuard
 
 bool ThingSetZephyrCanInterface::bind(uint8_t nodeAddress)
 {
-    MutexGuard guard(bindLock);
+    MutexGuard guard(thingset_can_bind_lock);
 
     if (_nodeAddress == CanID::broadcastAddress) {
         _nodeAddress = nodeAddress;
@@ -169,6 +166,21 @@ bool ThingSetZephyrCanInterface::bind(uint8_t nodeAddress)
 
         _claimFilterId = addFilter(CanID().setTarget(CanID::broadcastAddress).setBridge(0), onAddressClaimReceived);
         int anyDiscoverFilterId = addFilter(CanID().setSource(CanID::anonymousAddress), onAnyAddressDiscoverReceived);
+
+        /* A user thread of too low a priority cannot start the threads of the transport
+         * (see thingset_can_access.h), and trying again does not help. */
+        auto abandon = [&](const char *what, int error) {
+            LOG_ERROR("Failed to %s: %d", what, error);
+            can_receiver_remove_filter(_claimFilterId);
+            can_receiver_remove_filter(anyDiscoverFilterId);
+            _claimFilterId = -1;
+            /* so that bind can be called again */
+            _nodeAddress = CanID::broadcastAddress;
+            return false;
+        };
+        if (_claimFilterId == -EPERM || anyDiscoverFilterId == -EPERM) {
+            return abandon("add address claim filters", -EPERM);
+        }
 
         CanFrame txFrame;
         while (1) {
@@ -184,6 +196,9 @@ bool ThingSetZephyrCanInterface::bind(uint8_t nodeAddress)
                               .setSource(CanID::anonymousAddress))
                    .setFd(true);
             int err = can_sender_submit(_canDevice, txFrame.getFrame(), nullptr, nullptr);
+            if (err == -EPERM) {
+                return abandon("send address discovery frame", err);
+            }
             if (err != 0) {
                 k_sleep(K_MSEC(100));
                 continue;
