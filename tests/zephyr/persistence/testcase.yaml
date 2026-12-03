@@ -8,8 +8,7 @@ tests:
       - EXTRA_CFLAGS=-Werror
       - EXTRA_CXXFLAGS=-Werror
   thingset++.ZephyrPersistence.userspace:
-    # The same tests in user mode: a thread that has been given the EEPROM saves and
-    # loads. The native targets have no user mode.
+    # The native targets have no user mode
     filter: CONFIG_ARCH_HAS_USERSPACE
     integration_platforms:
       - qemu_x86

@@ -21,15 +21,8 @@ using namespace ThingSet;
 
 static const struct device *eepromDevice = DEVICE_DT_GET(DT_CHOSEN(thingset_eeprom));
 
-/*
- * With CONFIG_USERSPACE (see userspace.conf) the tests run in user mode. Persistence
- * has no kernel objects of its own: it reads and writes the EEPROM through the driver.
- * A thread needs two things for it, as in an application:
- *
- * - The globals of ThingSet++ and its own are in a partition that it can reach (see
- *   CMakeLists.txt).
- * - It has been given access to the EEPROM, in supervisor mode.
- */
+/* For CONFIG_USERSPACE: globals are in a partition (see CMakeLists.txt) and the thread is
+ * granted the EEPROM in supervisor mode. Persistence has no kernel objects of its own. */
 #ifdef CONFIG_USERSPACE
 K_APPMEM_PARTITION_DEFINE(thingset_partition);
 #endif
@@ -84,8 +77,6 @@ ZTEST_USER(ZephyrPersistence, test_save_reports_write_failure)
     zassert_equal(CONFIG_THINGSET_PLUS_PLUS_EEPROM_ACCESS_ATTEMPTS, failingEepromWrites);
 }
 
-/* What is saved is what a later load brings back, whatever the values were changed to
- * in between, and a second save replaces the first */
 ZTEST_USER(ZephyrPersistence, test_load_brings_back_the_last_save)
 {
     ThingSetPersistence persistence(eepromDevice);
@@ -102,13 +93,12 @@ ZTEST_USER(ZephyrPersistence, test_load_brings_back_the_last_save)
     zassert_true(persistence.save());
 }
 
-/* That the tests ran in the mode that they were built for */
 ZTEST_USER(ZephyrPersistence, test_mode_of_the_thread)
 {
     zassert_equal(IS_ENABLED(CONFIG_USERSPACE), k_is_user_context());
 }
 
-/* Before each test, in the thread of the test, which is yet to leave supervisor mode */
+/* Runs in the test's thread, before it leaves supervisor mode */
 static void grantAccessToTest(void *)
 {
     k_object_access_grant(eepromDevice, k_current_get());

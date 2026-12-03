@@ -257,10 +257,7 @@ ZTEST_USER(ZephyrUserspaceCanThreads, test_listener_threads)
     }
 }
 
-/*
- * What the call in supervisor mode is for: a user thread that has not been given the use
- * of the transport is ended by the kernel at its first attempt to use it.
- */
+/* A user thread without a grant is ended by the kernel at its first use of the transport */
 static __noinit struct k_thread uninvitedThread;
 K_THREAD_STACK_DEFINE(uninvitedStack, 2048);
 /* 1 once the thread is about to use the transport, 2 if it got past that */
@@ -268,7 +265,7 @@ static volatile int uninvitedReached;
 
 static void uninvited(void *, void *, void *)
 {
-    /* the fault to come is this thread's, and expected */
+    /* the fault is expected */
     ztest_set_fault_valid(true);
     can_frame frame = testFrame();
     uninvitedReached = 1;
@@ -279,8 +276,7 @@ static void uninvited(void *, void *, void *)
 ZTEST(ZephyrUserspaceCanThreads, test_thread_without_access_is_ended)
 {
     uninvitedReached = 0;
-    /* of the priority of the threads of the transport, so that it is not turned away
-     * for its priority, and with no call of thingset_can_grant_access() for it */
+    /* at the priority of the transport's threads, so that it is not refused for that; no grant */
     k_thread_create(&uninvitedThread, uninvitedStack, K_THREAD_STACK_SIZEOF(uninvitedStack), uninvited, nullptr,
                     nullptr, nullptr, K_PRIO_PREEMPT(CONFIG_THINGSET_PLUS_PLUS_CAN_SENDER_THREAD_PRIORITY), K_USER,
                     K_NO_WAIT);

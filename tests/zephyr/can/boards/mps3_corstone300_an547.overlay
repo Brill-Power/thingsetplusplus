@@ -4,8 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* An emulated Cortex-M55 with a memory protection unit. It has no CAN controller: one
- * that only talks to itself will do. */
+/* No CAN controller: a loopback one will do */
 / {
 	chosen {
 		zephyr,canbus = &can_loopback0;

@@ -37,16 +37,15 @@ using namespace ThingSet;
 using namespace ThingSet::Can::Zephyr;
 using namespace ThingSet::Ip::Sockets;
 
-/* the resource pool of the transports, which is theirs and not for applications */
+/* internal to the library */
 extern "C" struct k_heap thingset_resource_heap;
 
 static const struct device *canDevice = DEVICE_DT_GET(DT_CHOSEN(zephyr_canbus));
 
 #define CAN_FRAME_ID 0x1765432
 
-/* Set by the receiver thread of the CAN transport. Not a semaphore: that thread was
- * started by a test of another suite, with the access which that test had, and can be
- * given no more by this one. */
+/* Not a semaphore: the receiver thread was started by an earlier suite and cannot be
+ * granted one now */
 static std::atomic<int> framesReceived;
 
 ThingSetUserFunction<0x2100, 0x0, "xHandledInUserMode", int> handledInUserMode([]() {
@@ -54,13 +53,9 @@ ThingSetUserFunction<0x2100, 0x0, "xHandledInUserMode", int> handledInUserMode([
 });
 
 /*
- * A gateway: the server over IP passes a request for another node on to that node over
- * CAN, and the response back. The other node is a server over CAN on the same
- * controller, which is in loopback mode.
- *
- * The request is passed on by the handler thread of the server over IP, which has the
- * use of the CAN transport because the thread that told the server to listen had it.
- * The response comes back through the ISO-TP thread.
+ * A gateway: the server over IP forwards a request to a CAN server on the same loopback
+ * controller. Its handler thread can use the CAN transport because the thread that
+ * called listen could.
  */
 #define CHILD_ADDRESS   0x31
 #define GATEWAY_ADDRESS 0x32
@@ -90,10 +85,7 @@ ThingSetUserFunction<0x2200, 0x0, "xHandledByChild", int> handledByChild([]() {
 using ForwardedArray = std::array<float, 40>;
 ThingSetReadWriteProperty<ForwardedArray> forwardedArray{ 0x2300, 0, "forwardedArray" };
 
-/*
- * A save to the EEPROM that is asked for through a request, as an application offers
- * it: done by whichever thread of ThingSet++ handles the request, on its stack.
- */
+/* A save asked for through a request runs on the stack of the thread that handles it */
 static const struct device *eepromDevice = DEVICE_DT_GET(DT_CHOSEN(thingset_eeprom));
 
 ThingSetReadWriteProperty<uint32_t, Subset::persisted> savedValue{ 0x2500, 0, "savedValue", 1 };
@@ -129,10 +121,7 @@ public:
             return context.getHeaderLength();
         }
 
-        /* A transport for this request, gone when the request is done, as a gateway has
-         * it that learns of its nodes as it goes. It is not on the stack of this thread:
-         * the ISO-TP thread writes the response into it, and a thread in user mode
-         * cannot reach the stack of another. */
+        /* Not on the stack: the ISO-TP thread writes the response into it */
         alignas(ThingSetZephyrCanClientTransport) static uint8_t room[sizeof(ThingSetZephyrCanClientTransport)];
         auto *client = new (room)
             ThingSetZephyrCanClientTransport(gatewayInterface, CHILD_ADDRESS, forwardRxBuffer, forwardTxBuffer);
@@ -152,7 +141,7 @@ public:
 
 static Gateway gateway;
 
-/* Made by the setup of the suite, in supervisor mode */
+/* Constructed by the setup of the suite, in supervisor mode */
 static ThingSetSocketServerTransport &ipTransport()
 {
     static ThingSetSocketServerTransport transport(test_network_interface());
@@ -187,8 +176,7 @@ static void grantAccess(void *)
     grantHandlerAccess(k_current_get());
 }
 
-/* Tells the server over IP to listen, which starts its threads: once, by the first test
- * that needs it, in user mode and with the use of both transports */
+/* Starts the threads of the server, once, from user mode */
 static bool listenOverIp()
 {
     static bool listening;
@@ -203,10 +191,9 @@ ZTEST_USER(ZephyrUserspaceTransports, test_can_and_ip_at_once)
 {
     zassert_true(k_is_user_context());
 
-    /* the server over IP: this starts its threads, the last of the transports' */
     zassert_true(listenOverIp());
 
-    /* the receiver thread of the CAN transport, should no test before have started it */
+    /* starts the receiver thread, if no earlier test has */
     can_filter filter = {};
     filter.id = CAN_FRAME_ID;
     filter.mask = CAN_EXT_ID_MASK;
@@ -250,8 +237,7 @@ ZTEST_USER(ZephyrUserspaceTransports, test_can_and_ip_at_once)
     zassert_equal(1, inUserMode, "the server over IP did not handle the request in user mode");
 }
 
-/* The other node, and the gateway's own place on the bus: set up once, by the first test
- * that needs them */
+/* Set up once, by the first test that needs them */
 static bool nodesAreOnTheBus()
 {
     static bool bound;
@@ -261,8 +247,7 @@ static bool nodesAreOnTheBus()
     return bound;
 }
 
-/* Sends a request for the other node to the gateway, over TCP, and waits for the
- * response. Returns its length. */
+/* Returns the length of the response */
 static int forward(const uint8_t *request, size_t length, uint8_t *response, size_t size)
 {
     static uint8_t message[64];
@@ -280,9 +265,7 @@ static int forward(const uint8_t *request, size_t length, uint8_t *response, siz
     return transport.read(response, size);
 }
 
-/* A request that arrives over IP for another node goes to that node over CAN, and the
- * response comes back: passed on by the handler thread of the server over IP, handled
- * by the ISO-TP thread, all of it in user mode */
+/* Forwarded by the handler thread of the IP server, handled by the ISO-TP thread, all in user mode */
 ZTEST_USER(ZephyrUserspaceTransports, test_forward_from_ip_to_can)
 {
     zassert_true(listenOverIp());
@@ -292,7 +275,7 @@ ZTEST_USER(ZephyrUserspaceTransports, test_forward_from_ip_to_can)
     static uint8_t response[512];
     const k_tid_t self = k_current_get();
 
-    /* a call of a function, which fits in a frame each way */
+    /* fits in a frame each way */
     const uint8_t call[] = { (uint8_t)ThingSetBinaryRequestType::exec, 0x19, 0x22, 0x00, 0x80 };
     for (int round = 0; round < 5; round++) {
         int before = requestsForwarded;
@@ -314,7 +297,7 @@ ZTEST_USER(ZephyrUserspaceTransports, test_forward_from_ip_to_can)
         zassert_true(handler != forwarder, "handled by the thread that was to pass it on: it never went over CAN");
     }
 
-    /* a value that takes several frames to come back */
+    /* several frames back */
     ForwardedArray values;
     for (size_t i = 0; i < values.size(); i++) {
         values[i] = 1.5f * i + 0.25f;
@@ -340,10 +323,8 @@ ZTEST_USER(ZephyrUserspaceTransports, test_forward_from_ip_to_can)
     zassert_equal(ThingSetStatusCode::notFound, response[0], "status 0x%x", response[0]);
 }
 
-/* A save that is asked for through a request is done by the thread that handles the
- * request: the handler thread of the server over IP, or the ISO-TP thread for a request
- * that comes over CAN. Both have the EEPROM because the thread that started them had
- * it, and both have the stack for it. */
+/* Both handler threads have the EEPROM, because the thread that started them had it, and
+ * the stack for a save */
 ZTEST_USER(ZephyrUserspaceTransports, test_save_asked_for_through_a_request)
 {
     zassert_true(listenOverIp());
@@ -397,8 +378,6 @@ ZTEST_USER(ZephyrUserspaceTransports, test_save_asked_for_through_a_request)
     zassert_equal(5, savedValue.getValue());
 }
 
-/* The pool has had room for all that was asked of it, with the threads of both
- * transports waiting at once */
 ZTEST(ZephyrUserspaceTransports, test_resource_pool_has_room)
 {
     struct sys_memory_stats stats;
