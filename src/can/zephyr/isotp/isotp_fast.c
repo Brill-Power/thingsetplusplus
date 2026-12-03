@@ -147,12 +147,9 @@ K_MEM_SLAB_DEFINE(isotp_recv_await_ctx_slab, sizeof(struct isotp_fast_recv_await
  * message does one anticipate receiving).
  */
 /*
- * Storage for what is received. A message is handed to the receive callback as a
- * struct net_buf, one per frame, but these do not come from a net_buf pool: allocating
- * from one and returning to it are things that only the kernel can do. They are set up
- * here instead, over storage of our own, and must not be passed to net_buf_ref() or
- * net_buf_unref(). The functions that only look at a buffer, or move data in and out
- * of it, work on them as on any other.
+ * Received data is handed over as struct net_buf, but not from a net_buf pool, which a
+ * user thread cannot allocate from. These are set up over storage of our own and must
+ * not be passed to net_buf_ref() or net_buf_unref().
  */
 #define ISOTP_FAST_FRAG_HEADER_SIZE ROUND_UP(sizeof(struct net_buf) + sizeof(int), sizeof(void *))
 
@@ -184,7 +181,6 @@ static struct net_buf *frag_alloc(void)
     return NULL;
 }
 
-/* Frees the buffer and those chained to it. Does nothing for NULL. */
 static void frag_free(struct net_buf *buf)
 {
     while (buf != NULL) {
@@ -204,7 +200,6 @@ static void frag_append(struct net_buf *head, struct net_buf *buf)
     head->frags = buf;
 }
 #else
-/* Frees what has been received and not been read */
 static void drain_recv_queue(struct isotp_fast_recv_ctx *rctx)
 {
     struct net_buf *buf;
@@ -214,7 +209,7 @@ static void drain_recv_queue(struct isotp_fast_recv_ctx *rctx)
     }
 }
 
-/* Hands the buffer being filled on to whoever reads the queue, whose it then is */
+/* The buffer then belongs to whoever reads the queue */
 static void queue_frag(struct isotp_fast_recv_ctx *rctx)
 {
     int *p_rem_len = net_buf_user_data(rctx->frag);
@@ -324,7 +319,7 @@ static inline void free_recv_ctx(struct isotp_fast_recv_ctx *rctx)
 #endif
     rctx->frag = NULL;
     rctx->buffer = NULL;
-    /* as for a send context: the sender thread may yet report on a flow control frame */
+    /* as for a send context */
     atomic_set(&rctx->retired, 1);
     if (atomic_get(&rctx->pending_cb) == 0 && atomic_cas(&rctx->retired, 1, 0)) {
         release_recv_ctx(rctx);
@@ -350,13 +345,12 @@ static bool recv_ctx_is_claimed(struct isotp_fast_recv_ctx *rctx)
     return false;
 }
 
-/* A message that has been received, or has failed, and that nobody has asked for yet */
+/* Received or failed, and not asked for yet */
 static bool recv_ctx_is_unclaimed(struct isotp_fast_recv_ctx *rctx)
 {
     return rctx->state == ISOTP_RX_STATE_UNBOUND && !recv_ctx_is_claimed(rctx);
 }
 
-/* Makes room for a new message by dropping one that nobody has asked for */
 static bool evict_unclaimed_recv_ctx(void)
 {
     for (size_t i = 0; i < ARRAY_SIZE(recv_ctxs); i++) {
@@ -372,14 +366,11 @@ static bool evict_unclaimed_recv_ctx(void)
 }
 #endif /* CONFIG_ISOTP_FAST_BLOCKING_RECEIVE */
 
-/* Called when the reception of a message is over, one way or the other */
 static void free_recv_ctx_if_unowned(struct isotp_fast_recv_ctx *rctx)
 {
 #ifdef CONFIG_ISOTP_FAST_BLOCKING_RECEIVE
-    /* Kept, with what was received or the error, until isotp_fast_recv() has had it.
-     * Nobody may be waiting for it yet: the caller need not get there before the
-     * message does. If nobody ever asks, the next message from the same sender takes
-     * its place, or it goes when room is needed (see get_recv_ctx()). */
+    /* Kept until isotp_fast_recv() has had it. If nobody asks, the next message from the
+     * same sender replaces it, or it goes when room is needed (see get_recv_ctx()). */
     ARG_UNUSED(rctx);
 #else
     free_recv_ctx(rctx);
@@ -404,7 +395,6 @@ static int get_recv_ctx(struct isotp_fast_ctx *ctx, struct isotp_fast_addr rx_ad
 
 #ifdef CONFIG_ISOTP_FAST_BLOCKING_RECEIVE
     if (found != NULL && recv_ctx_is_unclaimed(found)) {
-        /* the message before was never asked for: this one takes its place */
         LOG_DBG("Dropping unclaimed message from %x", rx_addr.ext_id);
         free_recv_ctx(found);
         found = NULL;
@@ -553,8 +543,7 @@ static inline uint32_t receive_get_sf_length(uint8_t *data, int *index)
     return len;
 }
 
-/* The sender thread reporting on a flow control frame. This runs in that thread: it
- * only leaves word for the state machine. */
+/* Runs in the sender thread: only leaves word for the state machine */
 static void receive_can_tx(int error, void *arg)
 {
     struct isotp_fast_recv_ctx *rctx = (struct isotp_fast_recv_ctx *)arg;
@@ -564,7 +553,7 @@ static void receive_can_tx(int error, void *arg)
     }
 
     if (atomic_dec(&rctx->pending_cb) == 1 && atomic_cas(&rctx->retired, 1, 0)) {
-        /* the transfer is over already, and this was the last word on it */
+        /* the transfer is over already */
         release_recv_ctx(rctx);
         return;
     }
@@ -598,7 +587,7 @@ static void receive_send_fc(struct isotp_fast_recv_ctx *rctx, uint8_t fs)
     atomic_inc(&rctx->pending_cb);
     ret = can_sender_submit(rctx->ctx->can_dev, &frame, receive_can_tx, rctx);
     if (ret) {
-        /* the sender never reports on a frame that it did not accept */
+        /* no report will come for it */
         atomic_dec(&rctx->pending_cb);
         LOG_ERR("Can't send FC, (%d)", ret);
         receive_report_error(rctx, ISOTP_N_TIMEOUT_A);
@@ -781,8 +770,6 @@ static bool process_ff_sf(struct isotp_fast_recv_ctx *rctx, struct can_frame *fr
         case ISOTP_PCI_TYPE_SF:
             LOG_DBG("Got SF IRQ");
             rctx->rem_len = receive_get_sf_length(frame->data, &index);
-            /* the whole of a single frame message has to be in this frame, after the
-             * length */
             if (rctx->rem_len == 0 || rctx->rem_len > can_dlc_to_bytes(frame->dlc) - index) {
                 LOG_DBG("SF DL does not fit. Ignore");
                 return false;
@@ -896,7 +883,7 @@ static void receive_can_rx(struct isotp_fast_ctx *ctx, struct isotp_fast_addr se
     switch (rctx->state) {
         case ISOTP_RX_STATE_WAIT_FF_SF:
             if (!process_ff_sf(rctx, frame)) {
-                /* not the start of a message: the context made for it is not needed */
+                /* not the start of a message */
                 free_recv_ctx(rctx);
                 return;
             }
@@ -1219,8 +1206,7 @@ static void process_frame(struct isotp_fast_ctx *ctx, struct can_frame *frame)
     }
 }
 
-/* The sender thread reporting on a frame of a message. This runs in that thread: it
- * only leaves word for the state machine, which decides what happens next. */
+/* Runs in the sender thread: only leaves word for the state machine */
 static void send_can_tx_callback(int error, void *arg)
 {
     struct isotp_fast_send_ctx *sctx = arg;
@@ -1230,7 +1216,7 @@ static void send_can_tx_callback(int error, void *arg)
     }
 
     if (atomic_dec(&sctx->pending_cb) == 1 && atomic_cas(&sctx->retired, 1, 0)) {
-        /* the transfer is over already, and this was the last word on it */
+        /* the transfer is over already */
         release_send_ctx(sctx);
         return;
     }
@@ -1272,7 +1258,7 @@ static inline int send_ff(struct isotp_fast_send_ctx *sctx)
     atomic_inc(&sctx->pending_cb);
     ret = can_sender_submit(sctx->ctx->can_dev, &frame, send_can_tx_callback, sctx);
     if (ret != 0) {
-        /* the sender never reports on a frame that it did not accept */
+        /* no report will come for it */
         atomic_dec(&sctx->pending_cb);
     }
     return ret;
@@ -1303,7 +1289,7 @@ static inline int send_cf(struct isotp_fast_send_ctx *sctx)
         sctx->bs--;
     }
     else {
-        /* the sender never reports on a frame that it did not accept */
+        /* no report will come for it */
         atomic_dec(&sctx->pending_cb);
     }
 
@@ -1331,9 +1317,7 @@ static void send_state_machine(struct isotp_fast_send_ctx *sctx)
         case ISOTP_TX_SEND_CF:
             timer_stop(&sctx->timer);
             if (atomic_get(&sctx->pending_cb) > 0) {
-                /* The frame before has not gone out yet. The frames of a message are
-                 * handed to the sender one at a time; its report on that one runs
-                 * this again. */
+                /* one frame at a time: the sender's report on the frame before runs this again */
                 break;
             }
 
@@ -1696,7 +1680,7 @@ int isotp_fast_recv(struct isotp_fast_ctx *ctx, struct can_filter sender, uint8_
     /* what has been received is handed over before an error is reported */
     while (true) {
         if (actx->partial != NULL) {
-            /* carry on with the piece that the call before could not take all of */
+            /* the piece that the call before could not take all of */
             frag = actx->partial;
             actx->partial = NULL;
         }
@@ -1723,7 +1707,7 @@ int isotp_fast_recv(struct isotp_fast_ctx *ctx, struct can_filter sender, uint8_
         pos += len;
         buf += len;
         if (len < (int)frag->len) {
-            /* the caller's buffer is full: the rest of this piece is for the next call */
+            /* the rest of this piece is for the next call */
             net_buf_pull(frag, len);
             actx->partial = frag;
             break;
@@ -1734,7 +1718,6 @@ int isotp_fast_recv(struct isotp_fast_ctx *ctx, struct can_filter sender, uint8_
             break;
         }
         if ((int)size - pos < (int)(CAN_MAX_DLEN - 1) && rem_len > (int)(CAN_MAX_DLEN - 1)) {
-            /* user recv buffer full */
             LOG_DBG("Buffer full; returning");
             break;
         }
@@ -1742,7 +1725,6 @@ int isotp_fast_recv(struct isotp_fast_ctx *ctx, struct can_filter sender, uint8_
 
     rctx->pending = false;
     if (complete) {
-        /* the message is done with, and so is its context */
         free_recv_await_ctx(ctx, actx);
         ret = pos;
     }
@@ -1794,14 +1776,13 @@ int isotp_fast_send(struct isotp_fast_ctx *ctx, const uint8_t *data, size_t len,
         context->cb_arg = cb_arg;
         bool fresh = context->state == ISOTP_TX_SEND_FF;
         if (fresh) {
-            /* the state machine finishes the transfer, and calls the sent callback,
-             * once the sender has reported on the frame */
+            /* finished by the state machine once the sender has reported on the frame */
             context->state = ISOTP_TX_WAIT_BACKLOG;
         }
         atomic_inc(&context->pending_cb);
         ret = can_sender_submit(ctx->can_dev, &frame, send_can_tx_callback, context);
         if (ret != 0) {
-            /* the sender never reports on a frame that it did not accept */
+            /* no report will come for it */
             atomic_dec(&context->pending_cb);
             if (fresh && atomic_get(&context->pending_cb) == 0) {
                 context->state = ISOTP_TX_STATE_RESET;

@@ -37,8 +37,7 @@ static void can_sender_main(void *p1, void *p2, void *p3)
     while (true) {
         k_msgq_get(&can_sender_queue, &item, K_FOREVER);
 
-        /* Blocks until the frame has been sent or has failed. That may be never, if no
-         * other node acknowledges it; the frames behind it wait with it. */
+        /* may block for ever, if no other node acknowledges the frame */
         int error = can_send(item.dev, &item.frame, K_FOREVER, NULL, NULL);
         if (error != 0) {
             LOG_DBG("Frame %x not sent (%d)", item.frame.id, error);

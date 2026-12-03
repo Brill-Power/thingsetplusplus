@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* How a received message reaches the tests, as one blocking_recv() */
+/* blocking_recv() for each way in which a message is handed over */
 #if defined(CONFIG_ISOTP_FAST_BLOCKING_RECEIVE)
 #include "sync_recv.h"
 #elif defined(CONFIG_ISOTP_FAST_PER_FRAME_DISPATCH)
@@ -14,8 +14,7 @@
 #include "whole_recv.h"
 #endif
 
-/* Whether the start of a message can be read before the rest has arrived. Not when
- * messages are handed over whole: of one that fails, only the error is seen. */
+/* Whether the start of a message can be read before the rest has arrived */
 #if defined(CONFIG_ISOTP_FAST_BLOCKING_RECEIVE) || defined(CONFIG_ISOTP_FAST_PER_FRAME_DISPATCH)
 #define RECV_IS_PIECEMEAL 1
 #else
@@ -250,9 +249,7 @@ ZTEST(isotp_fast_conformance, test_receive_sf)
     get_sf_ignore(&ctx);
 }
 
-/* A frame that is ignored must not cost anything: after more malformed single frames,
- * each from another sender, than there are receive contexts, a good one still gets
- * through. */
+/* More malformed single frames, each from another sender, than there are receive contexts */
 ZTEST(isotp_fast_conformance, test_receive_sf_after_malformed)
 {
     struct frame_desired single_frame;
@@ -280,10 +277,8 @@ ZTEST(isotp_fast_conformance, test_receive_sf_after_malformed)
     get_sf(&ctx, DATA_SIZE_SF);
 }
 
-/* The buffers that messages are received into are a fixed stock, which every message
- * has to give back in full, however it ends. Many more messages than there are
- * buffers: single frames first, then ones that are cut short by a wrong sequence
- * number, and a good one to finish. */
+/* Every message has to give its buffers back, however it ends: many more messages than
+ * there are buffers */
 ZTEST(isotp_fast_conformance, test_receive_many)
 {
     int ret;

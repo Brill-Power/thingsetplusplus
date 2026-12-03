@@ -6,7 +6,7 @@
 
 #include "main.h"
 
-/* The default: the receive callback is called once, with the whole message */
+/* The receive callback is called once, with the whole message */
 static uint8_t whole_msg[1024];
 static size_t arrived_len; /* of the message that the semaphore announces */
 static size_t whole_len;   /* of the message that is being read */
@@ -14,7 +14,6 @@ static size_t whole_pos;
 static K_SEM_DEFINE(whole_sem, 0, 1);
 static int8_t recv_last_error;
 
-/* Forgets whatever an earlier test left behind */
 static void recv_reset(void)
 {
     k_sem_reset(&whole_sem);

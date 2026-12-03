@@ -30,8 +30,7 @@ bool ThingSetZephyrCanServerTransport::doPublish(const Can::CanID &id, uint8_t *
     memcpy(frame.getData(), buffer, length);
     frame.setLength(length);
     frame.setFd(true);
-    /* Not can_send(): without a callback that blocks until the frame has been sent,
-     * which is never if no other node acknowledges it. */
+    /* can_send() without a callback blocks for ever if no node acknowledges the frame */
     int result = can_sender_send(_requestResponseContext.getInterface().getDevice(), frame.getFrame(),
                                  K_MSEC(CONFIG_THINGSET_PLUS_PLUS_CAN_REPORT_SEND_TIMEOUT));
     return result == 0;

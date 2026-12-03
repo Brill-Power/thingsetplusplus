@@ -16,7 +16,6 @@ struct recv_msg
 K_MSGQ_DEFINE(recv_msgq, sizeof(struct recv_msg), DIV_ROUND_UP(DATA_SEND_LENGTH, DATA_SIZE_CF), 2);
 static int8_t recv_last_error;
 
-/* Forgets whatever an earlier test left behind */
 static void recv_reset(void)
 {
     k_msgq_purge(&recv_msgq);

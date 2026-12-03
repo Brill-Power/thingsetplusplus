@@ -6,7 +6,7 @@
 
 #include "main.h"
 
-/* Nothing to forget: unbinding lets go of whatever an earlier test left behind */
+/* unbinding lets go of whatever an earlier test left behind */
 static void recv_reset(void)
 {}
 

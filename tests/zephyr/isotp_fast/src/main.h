@@ -43,9 +43,8 @@
 #define CF_PCI_BYTE_1         (CF_PCI_TYPE << PCI_TYPE_POS)
 #define STMIN_VAL_1           5
 #define STMIN_VAL_2           50
-/* The gap is measured from one frame having arrived to the next having arrived, so it
- * includes the time the frame takes on the bus: about 5 ms for a full CAN FD frame at
- * 125 kbit/s without bit rate switching. */
+/* Measured between arrivals, so it includes the time on the bus: about 5 ms for a full CAN
+ * FD frame at 125 kbit/s */
 #ifdef CONFIG_CAN_FD_MODE
 #define STMIN_UPPER_TOLERANCE 10
 #else
@@ -91,8 +90,7 @@ struct isotp_fast_addr tx_addr = { .ext_id = tx_can_id };
 const struct device *const can_dev = DEVICE_DT_GET(DT_CHOSEN(zephyr_canbus));
 struct isotp_fast_ctx ctx;
 uint8_t data_buf[128];
-/* The frames that ISO-TP sends are caught here. It can send a whole message before the
- * test gets to look, so there has to be room for one. */
+/* ISO-TP can send a whole message before the test looks: room for one */
 CAN_MSGQ_DEFINE(frame_msgq, DIV_ROUND_UP(DATA_SEND_LENGTH, 7) + 8);
 struct k_sem send_compl_sem;
 int filter_id;

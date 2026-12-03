@@ -8,15 +8,9 @@
 
 /**
  * @file
- * Sending of CAN frames by a thread of its own.
- *
- * can_send() either takes a callback, which runs in interrupt context and can
- * therefore not be registered by an unprivileged thread, or blocks until the frame
- * has been sent. The latter can take for ever: a frame that no other node
- * acknowledges is retransmitted without end. The sender thread is the one that
- * blocks, so that its users need not.
- *
- * Frames are sent one at a time, in the order in which they were handed over.
+ * Sends CAN frames from a thread, in the order submitted. A user thread cannot
+ * register a can_send() callback, and a blocking can_send() may never return: an
+ * unacknowledged frame is retransmitted without end.
  */
 
 #include <zephyr/drivers/can.h>
