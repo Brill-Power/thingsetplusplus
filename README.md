@@ -148,6 +148,11 @@ if (client.exec(0x1000, &result, 2, 3)) {
 See the [Buffer class](tests/include/Buffer.hpp) for an example of how serialisation and
 deserialisation support can be added to custom types.
 
+## Zephyr User Mode
+
+ThingSet++ can run in unprivileged threads on Zephyr (`CONFIG_USERSPACE`). See
+[ThingSet++ in Zephyr user mode](docs/zephyr-user-mode.md) for what an application has to do.
+
 ## Examples and Tests
 
 See the [examples](examples) folder for some samples of the code in action. The [unit tests](tests) also give an
