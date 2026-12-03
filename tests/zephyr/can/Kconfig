@@ -1,0 +1,21 @@
+# Copyright (c) 2026 Brill Power
+# SPDX-License-Identifier: Apache-2.0
+
+config THINGSET_PLUS_PLUS_TEST_LOAD
+	bool "Run the tests below a thread that keeps the processor busy"
+	help
+	  Starts a thread of the highest priority, in supervisor mode, that
+	  keeps the processor to itself for part of the time, as the threads of
+	  an application that matter more than its communication do. The tests
+	  and the transport have to do without the processor meanwhile. See
+	  load.conf.
+
+config THINGSET_PLUS_PLUS_TEST_TWO_CONTROLLERS
+	bool "Run the tests on a bus between two CAN controllers"
+	help
+	  The server uses the controller that the devicetree names as
+	  thingset,test-canbus-server, which has to be wired to that of the
+	  client (zephyr,canbus), with the bus terminated. See
+	  two_controllers.conf.
+
+source "Kconfig.zephyr"

@@ -21,46 +21,36 @@ extern "C" {
 #endif
 
 /**
- * What the thread of a listener runs. Expected to call @ref can_listener_receive in a
- * loop, and not to return.
- *
- * @param id The ID of the listener.
- * @param user_data As passed to @ref can_listener_start.
+ * Thread entry of a listener. Must return once @ref can_listener_receive returns
+ * -ECANCELED.
  */
 typedef void (*can_listener_entry_t)(int id, void *user_data);
 
 /**
- * Starts a thread, and has the frames that pass a filter queued for it.
- *
- * @param dev The CAN device.
- * @param filter The filter.
- * @param entry What the thread runs.
- * @param user_data Passed to @p entry.
+ * Starts a thread that receives the frames passing a filter.
  *
  * @retval the non-negative ID of the listener
- * @retval -ENOMEM if all listeners are in use (see
- *         CONFIG_THINGSET_PLUS_PLUS_CAN_MAX_SUBSCRIPTIONS)
- * @retval -EPERM if the caller, a user thread, is of a lower priority than the thread
- *         of the listener
- * @retval other The error from can_add_rx_filter_msgq(), such as -ENOSPC if the
- *         controller has no filter left.
+ * @retval -ENOMEM if all listeners are in use
+ * @retval -EPERM if the caller is a user thread of lower priority than the listener's
+ * @retval other The error from can_add_rx_filter_msgq()
  */
 int can_listener_start(const struct device *dev, const struct can_filter *filter,
                        can_listener_entry_t entry, void *user_data);
 
 /**
- * Waits for the next frame of a listener. To be called from its thread.
+ * Waits for the next frame. To be called by the listener thread.
  *
  * @retval 0 if a frame was received
  * @retval -EAGAIN if none arrived in time
+ * @retval -ECANCELED if the listener is being stopped
  */
 int can_listener_receive(int id, struct can_frame *frame, k_timeout_t timeout);
 
 /**
- * Removes the filter of a listener and ends its thread, wherever that has got to. Must
- * not be called from the thread itself.
- *
- * @param id The ID of the listener. A negative one is ignored.
+ * Stops a listener and waits for its thread to return. The thread finishes the frame
+ * it is handling first, so the caller must not hold anything that needs. Called from
+ * the listener's own thread, it ends the thread and does not return. A negative ID is
+ * ignored.
  */
 void can_listener_stop(int id);
 

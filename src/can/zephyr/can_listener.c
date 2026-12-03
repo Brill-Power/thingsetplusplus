@@ -13,14 +13,11 @@
 
 LOG_MODULE_REGISTER(can_listener, CONFIG_THINGSET_PLUS_PLUS_LOG_LEVEL);
 
-/*
- * A listener. Its thread, the stack of the thread and the queue that the driver puts
- * the frames in are those of the same index in can_listener_threads,
- * can_listener_stacks and can_listener_msgqs.
- */
+/* Its thread, stack and queue are those of the same index in can_kernel_objects.c */
 struct can_listener_slot
 {
     atomic_t in_use;
+    atomic_t stopping;
     const struct device *dev;
     int driver_filter_id;
     can_listener_entry_t entry;
@@ -50,6 +47,7 @@ int can_listener_start(const struct device *dev, const struct can_filter *filter
         }
 
         k_msgq_purge(&can_listener_msgqs[i]);
+        atomic_clear(&slot->stopping);
         slot->dev = dev;
         slot->entry = entry;
         slot->user_data = user_data;
@@ -82,7 +80,18 @@ int can_listener_receive(int id, struct can_frame *frame, k_timeout_t timeout)
     if (id < 0 || id >= (int)ARRAY_SIZE(can_listener_slots)) {
         return -EINVAL;
     }
-    return k_msgq_get(&can_listener_msgqs[id], frame, timeout);
+
+    struct can_listener_slot *slot = &can_listener_slots[id];
+
+    if (atomic_get(&slot->stopping)) {
+        return -ECANCELED;
+    }
+    int result = k_msgq_get(&can_listener_msgqs[id], frame, timeout);
+    /* may have been woken by can_listener_stop() */
+    if (atomic_get(&slot->stopping)) {
+        return -ECANCELED;
+    }
+    return result;
 }
 
 void can_listener_stop(int id)
@@ -93,10 +102,25 @@ void can_listener_stop(int id)
 
     struct can_listener_slot *slot = &can_listener_slots[id];
 
-    if (atomic_get(&slot->in_use)) {
-        can_remove_rx_filter(slot->dev, slot->driver_filter_id);
-        k_thread_abort(&can_listener_threads[id]);
-        k_msgq_purge(&can_listener_msgqs[id]);
-        atomic_clear(&slot->in_use);
+    if (!atomic_get(&slot->in_use)) {
+        return;
     }
+
+    can_remove_rx_filter(slot->dev, slot->driver_filter_id);
+
+    if (k_current_get() == &can_listener_threads[id]) {
+        /* Nobody can wait for the thread. It ends here, and the listener stays taken. */
+        k_thread_abort(k_current_get());
+        return;
+    }
+
+    /* Not aborted, as it may hold a lock or memory: told to return, woken and waited for */
+    static const struct can_frame wake_up;
+
+    atomic_set(&slot->stopping, 1);
+    (void)k_msgq_put(&can_listener_msgqs[id], &wake_up, K_NO_WAIT);
+    k_thread_join(&can_listener_threads[id], K_FOREVER);
+
+    k_msgq_purge(&can_listener_msgqs[id]);
+    atomic_clear(&slot->in_use);
 }
