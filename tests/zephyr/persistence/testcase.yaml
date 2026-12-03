@@ -11,9 +11,6 @@ tests:
     # The same tests in user mode: a thread that has been given the EEPROM saves and
     # loads. The native targets have no user mode.
     filter: CONFIG_ARCH_HAS_USERSPACE
-    platform_allow:
-      - qemu_x86
-      - stm32h735g_disco
     integration_platforms:
       - qemu_x86
     extra_args:

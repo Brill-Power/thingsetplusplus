@@ -1,0 +1,18 @@
+/*
+ * Copyright (c) 2026 Brill Power
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/* An emulated Cortex-M55 with a memory protection unit. It has no CAN controller: one
+ * that only talks to itself will do. */
+/ {
+	chosen {
+		zephyr,canbus = &can_loopback0;
+	};
+
+	can_loopback0: can_loopback0 {
+		compatible = "zephyr,can-loopback";
+		status = "okay";
+	};
+};

@@ -1,0 +1,13 @@
+/* An emulated Cortex-M55 with a memory protection unit. It has no EEPROM: one that is
+ * simulated in memory stands in for it. */
+/ {
+	chosen {
+		thingset,eeprom = &eeprom0;
+	};
+
+	eeprom0: eeprom0 {
+		status = "okay";
+		compatible = "zephyr,sim-eeprom";
+		size = <4096>;
+	};
+};
