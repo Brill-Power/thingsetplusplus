@@ -557,7 +557,7 @@ static void bindLatecomer()
         nullptr, nullptr, nullptr, 2, K_USER | K_INHERIT_PERMS, K_NO_WAIT);
 
     {
-        /* the claims it hears are handed to it by the receiver thread */
+        /* the claims it receives are handed to it by the receiver thread */
         static Shared<ThingSetZephyrCanInterface> room;
         Local<ThingSetZephyrCanInterface> latecomer(room, [] { return ThingSetZephyrCanInterface(canDevice); });
         if (latecomer->bind(0x30)) {
