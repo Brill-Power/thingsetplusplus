@@ -118,8 +118,7 @@ void ThingSetZephyrCanRequestResponseContext::onRequestResponseReceived(net_buf 
 {
     uint8_t errorResponse[] = { ThingSetStatusCode::internalServerError };
     size_t len = net_buf_frags_len(buffer);
-    /* Messages are handed over one at a time, by the ISO-TP thread, so this is not
-     * expected to be busy; if it is, the message is turned away, not waited with. */
+    /* not expected: the ISO-TP thread hands over one message at a time */
     int result = 0;
     bool taken = !_busy.exchange(true);
     uint8_t *txBuffer;

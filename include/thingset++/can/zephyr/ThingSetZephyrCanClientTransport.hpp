@@ -15,9 +15,8 @@ namespace ThingSet::Can::Zephyr {
 class ThingSetZephyrCanClientTransport : public ThingSetCanClientTransport
 {
 private:
-    /// @brief The semaphore on which a response is waited for. It is one of a fixed
-    /// number that are defined in the source file, and not a member: a kernel object
-    /// has to be known to the build, which one inside this object is not.
+    /// @brief Semaphore to wait for a response on. From a pool: user mode needs kernel
+    /// objects to be static.
     struct ResponseSemaphore
     {
         k_sem *semaphore = nullptr;
@@ -30,12 +29,10 @@ private:
         size_t length;
     };
 
-    /* declared before the context, so that it outlives it: responses stop arriving
-     * when the context goes */
+    /* before the context, to outlive it */
     ResponseSemaphore _responseArrived;
     ThingSetZephyrCanRequestResponseContext _requestResponseContext;
     ResponseMessage _response;
-    /// @brief Set from a response having arrived until it has been read.
     std::atomic<bool> _responsePending;
 
 public:

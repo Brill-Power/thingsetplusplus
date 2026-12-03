@@ -437,7 +437,7 @@ ZTEST(ZephyrClientServer, test_address_claims_are_reported)
             claimsHeard++;
         }
     };
-    /* a controller hands a frame to one filter only; which of the two is its business */
+    /* a controller hands a frame to one filter only */
     serverInterface.setAddressClaimCallback(heard);
     clientInterface.setAddressClaimCallback(heard);
 

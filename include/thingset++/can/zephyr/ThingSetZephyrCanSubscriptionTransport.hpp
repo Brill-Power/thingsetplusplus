@@ -23,8 +23,6 @@ protected:
     {
     private:
         const device *const _canDevice;
-        /// @brief Identifies the thread and the queue of frames, which are not members:
-        /// see canbus/can_listener.h.
         int _listenerId;
 
     protected:
