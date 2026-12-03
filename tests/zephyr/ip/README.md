@@ -18,8 +18,9 @@ With `userspace.conf` the tests and the threads of the server run in user mode
 west build -b qemu_x86 -- -DEXTRA_CONF_FILE=userspace.conf
 ```
 
-The emulated machines catch less than a microcontroller with a memory protection unit
-does: there, a user thread that reaches into the stack of another is stopped.
+`qemu_x86` catches less than a target with a memory protection unit does: there, a user
+thread that reaches into the stack of another is stopped. An emulated Cortex-M55 has
+one (`-p mps3/corstone300/an547`); see [docs/zephyr-user-mode.md](../../../docs/zephyr-user-mode.md).
 
 ## As the least important part of an application
 
