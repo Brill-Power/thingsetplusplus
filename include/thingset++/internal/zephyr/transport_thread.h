@@ -17,25 +17,15 @@ extern "C" {
  * user. A user thread inherits the caller's memory domain and its access to kernel
  * objects.
  *
- * @param thread The thread, which must not be running.
- * @param stack Its stack.
- * @param stack_size The size of the stack, as K_THREAD_STACK_SIZEOF() gives it.
- * @param entry What the thread runs.
- * @param p1 Passed to the entry function.
- * @param priority The priority of the thread.
- * @param name The name of the thread.
- *
- * @retval 0 if the thread was started.
+ * @retval 0 if the thread was started
  * @retval -EPERM if the caller is a user thread of lower priority than @p priority
  */
 int thingset_thread_start(struct k_thread *thread, k_thread_stack_t *stack, size_t stack_size, k_thread_entry_t entry,
                           void *p1, int priority, const char *name);
 
 /**
- * Whether the caller may start a thread of this priority. A thread in supervisor mode
- * may start any; a user thread may start none of higher priority than its own. Logs the
- * reason if not. For a transport that must know before it does something that it cannot
- * undo.
+ * Whether the caller may start a thread of this priority: a user thread may start none
+ * of higher priority than its own. Logs the reason if not.
  */
 bool thingset_thread_may_start(int priority, const char *name);
 

@@ -66,7 +66,6 @@ extern struct k_msgq can_listener_msgqs[CONFIG_THINGSET_PLUS_PLUS_CAN_MAX_SUBSCR
 
 /* ThingSet over CAN */
 
-/** Guards the claiming of a node address */
 extern struct k_mutex thingset_can_bind_lock;
 /** Client transports wait on these for their response. Each connected transport has an
  * ISO-TP binding, so there is one semaphore per binding. */

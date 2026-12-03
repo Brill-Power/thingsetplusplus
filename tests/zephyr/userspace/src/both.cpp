@@ -5,14 +5,9 @@
  */
 
 /*
- * A thread that uses the CAN transport and the IP transport, as a node does that
- * passes on over one what it hears over the other.
- *
- * It is given the use of each (thingset_can_grant_access(), thingset_ip_grant_access())
- * and one resource pool for both, from which the kernel serves every thread of the
- * transports that waits on several things at once. This suite runs after those that
- * start the threads of the CAN transport, and starts those of a server over IP: from
- * then on all of them are waiting at once, which is as much as is ever asked of the
+ * A thread that uses the CAN and IP transports, as a gateway does. This suite runs after
+ * those that start the CAN threads and starts a server over IP: from then on every
+ * thread of the transports waits at once, which is the most ever asked of the resource
  * pool.
  */
 #include "partition.hpp"
@@ -76,8 +71,7 @@ static void *setup(void)
     return nullptr;
 }
 
-/* Before each test, in the thread of the test, which is still in supervisor mode: a
- * call for each transport */
+/* Runs in the test's thread, before it leaves supervisor mode */
 static void grantAccess(void *)
 {
     zassert_ok(thingset_can_grant_access(canDevice, k_current_get()));
@@ -115,7 +109,6 @@ ZTEST_USER(ZephyrUserspaceTransports, test_can_and_ip_at_once)
     bool ipResult = true;
     int inUserMode = 0;
     for (int round = 0; round < 5 && canResult == 0 && ipResult; round++) {
-        /* a frame over CAN, sent and received by threads of the transport */
         can_frame frame = {};
         frame.id = CAN_FRAME_ID;
         frame.flags = CAN_FRAME_IDE;
@@ -130,7 +123,6 @@ ZTEST_USER(ZephyrUserspaceTransports, test_can_and_ip_at_once)
             canResult = -ETIMEDOUT;
         }
 
-        /* a request over IP, handled by a thread of the server */
         ThingSetSocketClientTransport transport(TEST_NETWORK_ADDRESS);
         ThingSetClient client(transport, rxBuffer, txBuffer);
         ipResult = client.connect() && client.exec(0x2100, &inUserMode).success();
@@ -152,8 +144,7 @@ ZTEST(ZephyrUserspaceTransports, test_resource_pool_has_room)
 
     printk("resource pool: %u of %u bytes in use, %u at most\n", (unsigned int)stats.allocated_bytes,
            (unsigned int)total, (unsigned int)stats.max_allocated_bytes);
-    /* four threads wait: the receiver and ISO-TP threads of the CAN transport, and the
-     * accept and handler threads of the server over IP */
+    /* four threads wait: CAN receiver, ISO-TP, IP accept and IP handler */
     zassert_true(stats.allocated_bytes > 0, "no thread of the transports is waiting");
     zassert_true(stats.max_allocated_bytes < total, "the pool has been used up");
 }

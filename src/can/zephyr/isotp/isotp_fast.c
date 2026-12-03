@@ -1099,11 +1099,10 @@ static void isotp_fast_thread_main(void *p1, void *p2, void *p3)
     while (true) {
         int polled = k_poll(events, ARRAY_SIZE(events), next_timer_timeout());
         if (polled != 0 && polled != -EAGAIN) {
-            /* neither an event nor the next timer */
             thingset_thread_wait_without_poll();
         }
 
-        /* a timeout handler asks for the state machine to run, hence first */
+        /* first: a timeout handler asks for the state machine to run */
         run_expired_timers();
 
         work_event->state = K_POLL_STATE_NOT_READY;

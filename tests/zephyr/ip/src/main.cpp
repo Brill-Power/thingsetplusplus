@@ -6,9 +6,8 @@
 
 /*
  * ThingSet over IP: a server on a network interface of the tests' own (see
- * test_network.h), and clients that reach it at the address of the interface. Requests
- * and responses go over TCP. Reports are broadcast over UDP: what the server sends is
- * looked at, as a node does not hear its own broadcasts.
+ * test_network.h). Reports are broadcast over UDP, which a node does not hear itself:
+ * what the interface sent is looked at instead.
  */
 #include <zephyr/ztest.h>
 #ifdef CONFIG_USERSPACE
@@ -41,19 +40,12 @@ ThingSetReadWriteProperty<float> totalVoltage{ 0x300, 0, "totalVoltage", 24.0f }
 
 ThingSetUserFunction<0x1000, 0x0, "xAddNumber", int, int, int> doSomething([](auto x, auto y) { return x + y; });
 
-/* Reports the mode of the thread that handles the request */
 ThingSetUserFunction<0x1100, 0x0, "xIsUserContext", int> isUserContext([]() { return k_is_user_context() ? 1 : 0; });
 
 /*
- * With CONFIG_USERSPACE (see userspace.conf) the tests and the threads of the server
- * run in user mode. That asks of this file what it asks of an application:
- *
- * - Its globals and those of ThingSet++ are in a partition that the threads can reach
- *   (see CMakeLists.txt), and its kernel objects are not.
- * - The server transport is made in supervisor mode, and a thread is given the use of
- *   it in supervisor mode: thingset_ip_grant_access().
- * - The server is told to listen by a user thread, so that the threads it starts are
- *   user threads.
+ * For CONFIG_USERSPACE: globals are in a partition (see CMakeLists.txt), the transport
+ * is constructed and granted in supervisor mode, and a user thread calls listen so that
+ * the server's threads are user threads.
  */
 #define EXPECT_USER_MODE IS_ENABLED(CONFIG_USERSPACE)
 
@@ -65,8 +57,7 @@ K_APPMEM_PARTITION_DEFINE(thingset_partition);
 using LargeArray = std::array<float, 150>;
 ThingSetReadWriteProperty<LargeArray> largeArray{ 0x400, 0, "largeArray" };
 
-/* The server, as an application has it: one, for good. It is made by the setup of the
- * suite, by when the interface has its address. */
+/* Constructed by the setup of the suite, once the interface has its address */
 static ThingSetSocketServerTransport &serverTransport()
 {
     static ThingSetSocketServerTransport transport(test_network_interface());
@@ -123,7 +114,6 @@ ZTEST_USER(ZephyrIp, test_update)
     totalVoltage = 24.0f;
 }
 
-/* A response of several hundred bytes */
 ZTEST_USER(ZephyrIp, test_get_large_response)
 {
     ThingSetSocketClientTransport transport(SERVER_ADDRESS);
@@ -144,7 +134,6 @@ ZTEST_USER(ZephyrIp, test_get_large_response)
     }
 }
 
-/* A request of several hundred bytes */
 ZTEST_USER(ZephyrIp, test_update_large_request)
 {
     ThingSetSocketClientTransport transport(SERVER_ADDRESS);
@@ -181,7 +170,6 @@ ZTEST_USER(ZephyrIp, test_clients_one_after_another)
     }
 }
 
-/* Several clients at once, each served in its turn */
 ZTEST_USER(ZephyrIp, test_clients_at_once)
 {
     static std::array<std::array<uint8_t, 64>, 4> rxBuffers;
@@ -206,7 +194,6 @@ ZTEST_USER(ZephyrIp, test_clients_at_once)
     }
 }
 
-/* Waits for the next datagram that the server broadcasts */
 static bool nextReport(test_network_datagram &datagram)
 {
     in_addr broadcast;
@@ -220,8 +207,6 @@ static bool nextReport(test_network_datagram &datagram)
     return false;
 }
 
-/* Reports are broadcast over UDP to port 9002 of the subnet, each with the next message
- * number */
 ZTEST_USER(ZephyrIp, test_reports_are_broadcast)
 {
     k_msgq_purge(&test_network_datagrams);
@@ -252,8 +237,7 @@ ZTEST_USER(ZephyrIp, test_reports_are_broadcast)
     totalVoltage = 24.0f;
 }
 
-/* A report that does not fit in a frame is sent in several: a first, then
- * consecutive ones, then a last, all with the same message number */
+/* First, consecutive and last frames, all with the same message number */
 ZTEST_USER(ZephyrIp, test_large_report_is_broadcast_in_frames)
 {
     k_msgq_purge(&test_network_datagrams);
@@ -281,8 +265,6 @@ ZTEST_USER(ZephyrIp, test_large_report_is_broadcast_in_frames)
     zassert_true(bytes > 5 * largeArray.size(), "only %d bytes sent", (int)bytes);
 }
 
-/* The client makes its requests, and the server handles them, in user mode if there is
- * one: the server's part is done by its handler thread. */
 ZTEST_USER(ZephyrIp, test_mode_of_client_and_server)
 {
     zassert_equal(EXPECT_USER_MODE, k_is_user_context(), "client thread");
@@ -297,9 +279,8 @@ ZTEST_USER(ZephyrIp, test_mode_of_client_and_server)
     zassert_equal(EXPECT_USER_MODE, handledInUserMode, "thread that handled the request");
 }
 
-/* A user thread cannot start a thread of a higher priority than its own: the kernel
- * ends it for trying. The server is to refuse to listen instead, and to be none the
- * worse for it: the setup of the suite has it listen after it has refused. */
+/* The kernel ends a user thread that starts a thread of higher priority. The server refuses
+ * to listen instead, and listens later all the same: see the setup. */
 static bool listenedBelowPriority;
 
 ZTEST_USER(ZephyrIp, test_listen_refused_to_thread_of_lower_priority)
@@ -312,7 +293,7 @@ ZTEST_USER(ZephyrIp, test_listen_refused_to_thread_of_lower_priority)
     }
 }
 
-/* A thread that the kernel has yet to set up cannot be given anything that lasts */
+/* never created: a grant to it must be refused */
 static __noinit k_thread threadNotCreated;
 
 ZTEST(ZephyrIp, test_access_refused_for_thread_that_does_not_exist)
@@ -320,21 +301,20 @@ ZTEST(ZephyrIp, test_access_refused_for_thread_that_does_not_exist)
     zassert_equal(EXPECT_USER_MODE ? -ESRCH : 0, thingset_ip_grant_access(serverTransport(), &threadNotCreated));
 }
 
-/* Gives a thread the use of the server, and of what the tests look at. Runs in
- * supervisor mode. */
+/* Runs in supervisor mode */
 static void grantAccess(k_tid_t thread)
 {
     zassert_ok(thingset_ip_grant_access(serverTransport(), thread));
     k_object_access_grant(&test_network_datagrams, thread);
 }
 
-/* Before each test, in the thread of the test, which is yet to leave supervisor mode */
+/* Runs in the test's thread, before it leaves supervisor mode */
 static void grantAccessToTest(void *)
 {
     grantAccess(k_current_get());
 }
 
-/* As an application does it: create the thread, give it access, start it */
+/* as an application does: create, grant, start */
 static __noinit k_thread setupThread;
 K_THREAD_STACK_DEFINE(setupStack, 4096);
 
@@ -378,8 +358,7 @@ static void startLoad()
     k_thread_name_set(&loadThread, "load");
 }
 
-/* Sanity check of the conditions rather than of the server: without it, a
- * configuration in which the load does not run would pass every other test. */
+/* Checks the conditions, not the server: without the load, every other test still passes */
 ZTEST_USER(ZephyrIp, test_load_takes_the_processor)
 {
     BUILD_ASSERT(CONFIG_THINGSET_PLUS_PLUS_SOCKET_ACCEPT_THREAD_PRIORITY > 0
@@ -387,8 +366,7 @@ ZTEST_USER(ZephyrIp, test_load_takes_the_processor)
                  "the threads of the server are to be below the load");
     zassert_true(k_thread_priority_get(k_current_get()) > 0, "the tests are to be below the load");
 
-    /* This thread does not give the processor up for 100 ms. The load has to have taken
-     * it all the same, and for long enough to be noticed. */
+    /* this thread does not yield for 100 ms: the load has to pre-empt it */
     uint32_t periodsBefore = loadPeriods;
     int64_t start = k_uptime_get();
     int heldUp = 0;
@@ -407,8 +385,7 @@ ZTEST_USER(ZephyrIp, test_load_takes_the_processor)
     zassert_true(periods >= 3, "the load ran %d times", periods);
     zassert_true(heldUp >= 3, "the load held this thread up %d times", heldUp);
 }
-/* There is a cooperative priority to be had (see load.conf), and no thread is to have
- * it: not of the tests, of the server, of the network stack or of the kernel. */
+/* load.conf leaves one cooperative priority, which no thread is to have */
 ZTEST(ZephyrIp, test_no_thread_is_cooperative)
 {
     static int threads;
@@ -441,7 +418,7 @@ static void *testSetup(void)
 #ifdef CONFIG_USERSPACE
     zassert_ok(k_mem_domain_add_partition(&k_mem_domain_default, &thingset_partition));
 #endif
-    /* the transport and the server are made here, in supervisor mode */
+    /* constructed here, in supervisor mode */
     (void)server();
 
     if (EXPECT_USER_MODE) {

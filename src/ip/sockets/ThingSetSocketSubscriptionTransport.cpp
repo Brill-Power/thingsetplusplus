@@ -47,8 +47,7 @@ _ThingSetSocketSubscriptionTransport::~_ThingSetSocketSubscriptionTransport()
 
 bool _ThingSetSocketSubscriptionTransport::subscribe(std::function<void(const SocketEndpoint &, ThingSetBinaryDecoder &)> callback)
 {
-    // a socket that has been bound stays bound: it is not to be bound for a thread that
-    // will not be there
+    // checked first: a bound socket cannot be unbound
     if (!mayStartThread()) {
         return false;
     }
@@ -102,7 +101,6 @@ bool ThingSetSocketSubscriptionTransport::mayStartThread()
 
 bool ThingSetSocketSubscriptionTransport::startThread()
 {
-    /* Started by a user thread, it is a user thread: see thingset_ip_access.hpp */
     if (thingset_thread_start(&thingset_ip_subscription_thread, thingset_ip_subscription_stack,
                               K_THREAD_STACK_SIZEOF(thingset_ip_subscription_stack), runListener, this,
                               THINGSET_IP_SUBSCRIPTION_THREAD_PRIORITY, SUBSCRIPTION_THREAD_NAME)

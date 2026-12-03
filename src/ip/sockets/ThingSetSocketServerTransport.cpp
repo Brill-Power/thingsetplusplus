@@ -37,8 +37,7 @@ static_assert(THINGSET_IP_POLL_ENTRY_SIZE == sizeof(pollfd));
 
 namespace ThingSet::Ip::Sockets {
 
-/// @brief Whether an error says that there is nothing to be had for now. There are two
-/// names for it, which are one number on some systems and two on others.
+/// EAGAIN and EWOULDBLOCK are one number on some systems and two on others.
 static bool wouldBlock(int error)
 {
 #if EAGAIN == EWOULDBLOCK
@@ -124,8 +123,7 @@ _ThingSetSocketServerTransport::~_ThingSetSocketServerTransport()
 
 bool _ThingSetSocketServerTransport::listen(std::function<int(const SocketEndpoint &, uint8_t *, size_t, uint8_t *, size_t)> callback)
 {
-    // a socket that has been bound stays bound: nothing is to be bound for threads that
-    // will not be there
+    // checked first: a bound socket cannot be unbound
     if (!mayStartThreads()) {
         return false;
     }
@@ -398,7 +396,6 @@ bool ThingSetSocketServerTransport::mayStartThreads()
 
 bool ThingSetSocketServerTransport::startThreads()
 {
-    /* Started by a user thread, they are user threads: see thingset_ip_access.hpp */
     if (thingset_thread_start(&thingset_ip_handler_thread, thingset_ip_handler_stack,
                               K_THREAD_STACK_SIZEOF(thingset_ip_handler_stack), runHandler, this,
                               CONFIG_THINGSET_PLUS_PLUS_SOCKET_HANDLER_THREAD_PRIORITY, HANDLER_THREAD_NAME)
@@ -419,8 +416,7 @@ bool ThingSetSocketServerTransport::startThreads()
 
 void ThingSetSocketServerTransport::shareWithHandler(int sock)
 {
-    /* A socket is a kernel object that belongs to the thread that accepted it: a user
-     * thread other than that one can only use it if it is given access. */
+    /* A socket belongs to the thread that accepted it: other user threads need a grant */
     void *socket = zsock_get_context_object(sock);
     if (socket != nullptr) {
         k_object_access_grant(socket, _handlerThreadId);
