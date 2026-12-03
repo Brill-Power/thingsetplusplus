@@ -7,6 +7,7 @@
  */
 
 #include "isotp_fast_internal.h"
+#include <canbus/can_sender.h>
 #include <assert.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/byteorder.h>
@@ -38,6 +39,10 @@ static inline bool isotp_fast_addr_equal(struct isotp_fast_addr *left,
  */
 static struct isotp_fast_send_ctx send_ctxs[CONFIG_ISOTP_FAST_TX_BUF_COUNT];
 static struct isotp_fast_recv_ctx recv_ctxs[CONFIG_ISOTP_FAST_RX_BUF_COUNT];
+
+/* Guards the lists of transfers of the bound contexts, which isotp_fast_send() adds to
+ * from the caller's thread. Never held while a callback runs. */
+static K_MUTEX_DEFINE(ctx_lock);
 
 /* Tells the ISO-TP thread that the state machine of some context is due to run */
 static K_SEM_DEFINE(work_sem, 0, 1);
@@ -79,6 +84,7 @@ static struct isotp_fast_send_ctx *alloc_send_ctx(void)
     for (size_t i = 0; i < ARRAY_SIZE(send_ctxs); i++) {
         if (atomic_cas(&send_ctxs[i].in_use, 0, 1)) {
             atomic_clear(&send_ctxs[i].work_pending);
+            atomic_clear(&send_ctxs[i].tx_error);
             return &send_ctxs[i];
         }
     }
@@ -90,6 +96,7 @@ static struct isotp_fast_recv_ctx *alloc_recv_ctx(void)
     for (size_t i = 0; i < ARRAY_SIZE(recv_ctxs); i++) {
         if (atomic_cas(&recv_ctxs[i].in_use, 0, 1)) {
             atomic_clear(&recv_ctxs[i].work_pending);
+            atomic_clear(&recv_ctxs[i].tx_error);
             return &recv_ctxs[i];
         }
     }
@@ -139,23 +146,104 @@ K_MEM_SLAB_DEFINE(isotp_recv_await_ctx_slab, sizeof(struct isotp_fast_recv_await
  * number of buffers) and CONFIG_ISOTP_FAST_RX_MAX_PACKET_COUNT (i.e. how big a
  * message does one anticipate receiving).
  */
-NET_BUF_POOL_DEFINE(isotp_rx_pool,
-                    CONFIG_ISOTP_FAST_RX_MAX_PACKET_COUNT,
-                    CAN_MAX_DLEN - 1, sizeof(int), NULL);
+/*
+ * Received data is handed over as struct net_buf, but not from a net_buf pool, which a
+ * user thread cannot allocate from. These are set up over storage of our own and must
+ * not be passed to net_buf_ref() or net_buf_unref().
+ */
+#define ISOTP_FAST_FRAG_HEADER_SIZE ROUND_UP(sizeof(struct net_buf) + sizeof(int), sizeof(void *))
+
+struct isotp_fast_frag
+{
+    /** A struct net_buf followed by its user data: the length yet to come of the message */
+    uint8_t header[ISOTP_FAST_FRAG_HEADER_SIZE] __aligned(sizeof(void *));
+    uint8_t data[CAN_MAX_DLEN - 1];
+    atomic_t in_use;
+};
+
+static struct isotp_fast_frag frags[CONFIG_ISOTP_FAST_RX_MAX_PACKET_COUNT];
+
+static struct net_buf *frag_alloc(void)
+{
+    for (size_t i = 0; i < ARRAY_SIZE(frags); i++) {
+        if (atomic_cas(&frags[i].in_use, 0, 1)) {
+            struct net_buf *buf = (struct net_buf *)frags[i].header;
+
+            memset(frags[i].header, 0, sizeof(frags[i].header));
+            buf->ref = 1;
+            buf->user_data_size = sizeof(int);
+            buf->__buf = frags[i].data;
+            buf->data = frags[i].data;
+            buf->size = sizeof(frags[i].data);
+            return buf;
+        }
+    }
+    return NULL;
+}
+
+static void frag_free(struct net_buf *buf)
+{
+    while (buf != NULL) {
+        struct isotp_fast_frag *frag = CONTAINER_OF((uint8_t *)buf, struct isotp_fast_frag, header[0]);
+
+        buf = buf->frags;
+        atomic_clear(&frag->in_use);
+    }
+}
+
+#ifndef ISOTP_FAST_RECEIVE_QUEUE
+static void frag_append(struct net_buf *head, struct net_buf *buf)
+{
+    while (head->frags != NULL) {
+        head = head->frags;
+    }
+    head->frags = buf;
+}
+#else
+static void drain_recv_queue(struct isotp_fast_recv_ctx *rctx)
+{
+    struct net_buf *buf;
+
+    while (k_msgq_get(&rctx->recv_queue, &buf, K_NO_WAIT) == 0) {
+        frag_free(buf);
+    }
+}
+
+/* The buffer then belongs to whoever reads the queue */
+static void queue_frag(struct isotp_fast_recv_ctx *rctx)
+{
+    int *p_rem_len = net_buf_user_data(rctx->frag);
+
+    *p_rem_len = rctx->rem_len;
+    if (k_msgq_put(&rctx->recv_queue, &rctx->frag, K_NO_WAIT) != 0) {
+        LOG_ERR("Receive queue full; dropping %d bytes", rctx->frag->len);
+        frag_free(rctx->frag);
+    }
+    else {
+        LOG_DBG("Enqueued item; remaining length %d, queue size %d", *p_rem_len,
+                k_msgq_num_used_get(&rctx->recv_queue));
+    }
+    rctx->frag = NULL;
+    rctx->buffer = NULL;
+}
+#endif
 
 static int get_send_ctx(struct isotp_fast_ctx *ctx, struct isotp_fast_addr tx_addr, bool create_if_not_found,
                         struct isotp_fast_send_ctx **sctx)
 {
     struct isotp_fast_send_ctx *context;
 
+    k_mutex_lock(&ctx_lock, K_FOREVER);
     SYS_SLIST_FOR_EACH_CONTAINER(&ctx->isotp_send_ctx_list, context, node)
     {
         if (isotp_fast_addr_equal(&context->tx_addr, &tx_addr)) {
             LOG_DBG("Found existing send context for recipient %x", tx_addr.ext_id);
             *sctx = context;
+            k_mutex_unlock(&ctx_lock);
             return 0;
         }
     }
+    k_mutex_unlock(&ctx_lock);
 
     if (create_if_not_found) {
         context = alloc_send_ctx();
@@ -170,9 +258,10 @@ static int get_send_ctx(struct isotp_fast_ctx *ctx, struct isotp_fast_addr tx_ad
         context->state = ISOTP_TX_SEND_FF;
         context->error = 0;
         atomic_clear(&context->pending_cb);
-        k_sem_init(&context->sem, 0, 1);
         timer_stop(&context->timer);
+        k_mutex_lock(&ctx_lock, K_FOREVER);
         sys_slist_append(&ctx->isotp_send_ctx_list, &context->node);
+        k_mutex_unlock(&ctx_lock);
         LOG_DBG("Created new send context for recipient %x", tx_addr.ext_id);
 
         return 0;
@@ -181,14 +270,32 @@ static int get_send_ctx(struct isotp_fast_ctx *ctx, struct isotp_fast_addr tx_ad
     }
 }
 
+static void release_send_ctx(struct isotp_fast_send_ctx *sctx)
+{
+    atomic_clear(&sctx->work_pending);
+    atomic_clear(&sctx->in_use);
+}
+
+static void release_recv_ctx(struct isotp_fast_recv_ctx *rctx)
+{
+    atomic_clear(&rctx->work_pending);
+    atomic_clear(&rctx->in_use);
+}
+
 static inline void free_send_ctx(struct isotp_fast_send_ctx *sctx)
 {
     struct isotp_fast_addr tx_addr = sctx->tx_addr;
     LOG_DBG("Freeing send context %x", tx_addr.ext_id);
     timer_stop(&sctx->timer);
+    k_mutex_lock(&ctx_lock, K_FOREVER);
     sys_slist_find_and_remove(&sctx->ctx->isotp_send_ctx_list, &sctx->node);
-    atomic_clear(&sctx->work_pending);
-    atomic_clear(&sctx->in_use);
+    k_mutex_unlock(&ctx_lock);
+    /* The sender thread may yet report on a frame of this transfer. The context is
+     * only up for reuse once it has: whichever of the two comes last releases it. */
+    atomic_set(&sctx->retired, 1);
+    if (atomic_get(&sctx->pending_cb) == 0 && atomic_cas(&sctx->retired, 1, 0)) {
+        release_send_ctx(sctx);
+    }
     LOG_DBG("Freed send context %x", tx_addr.ext_id);
 }
 
@@ -197,57 +304,135 @@ static inline void free_recv_ctx(struct isotp_fast_recv_ctx *rctx)
     struct isotp_fast_addr rx_addr = rctx->rx_addr;
     LOG_DBG("Freeing receive context %x", rx_addr.ext_id);
     timer_stop(&rctx->timer);
+    k_mutex_lock(&ctx_lock, K_FOREVER);
     sys_slist_find_and_remove(&rctx->ctx->isotp_recv_ctx_list, &rctx->node);
-    net_buf_unref(rctx->buffer);
+    k_mutex_unlock(&ctx_lock);
 #ifdef ISOTP_FAST_RECEIVE_QUEUE
+    /* the buffers that were read are their reader's; those in the queue still, and the
+     * one being filled, are freed here */
+    drain_recv_queue(rctx);
+    frag_free(rctx->frag);
     k_msgq_purge(&rctx->recv_queue);
     k_msgq_cleanup(&rctx->recv_queue);
+#else
+    frag_free(rctx->buffer);
 #endif
-    atomic_clear(&rctx->work_pending);
-    atomic_clear(&rctx->in_use);
+    rctx->frag = NULL;
+    rctx->buffer = NULL;
+    /* as for a send context */
+    atomic_set(&rctx->retired, 1);
+    if (atomic_get(&rctx->pending_cb) == 0 && atomic_cas(&rctx->retired, 1, 0)) {
+        release_recv_ctx(rctx);
+    }
     LOG_DBG("Freed receive context %x", rx_addr.ext_id);
 }
 
+#ifdef CONFIG_ISOTP_FAST_BLOCKING_RECEIVE
+/* Whether a caller of isotp_fast_recv() is reading, or has begun to read, the message */
+static bool recv_ctx_is_claimed(struct isotp_fast_recv_ctx *rctx)
+{
+    struct isotp_fast_recv_await_ctx *awaiter;
+
+    if (rctx->pending) {
+        return true;
+    }
+    SYS_SLIST_FOR_EACH_CONTAINER(&rctx->ctx->wait_recv_list, awaiter, node)
+    {
+        if (awaiter->rctx == rctx) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Received or failed, and not asked for yet */
+static bool recv_ctx_is_unclaimed(struct isotp_fast_recv_ctx *rctx)
+{
+    return rctx->state == ISOTP_RX_STATE_UNBOUND && !recv_ctx_is_claimed(rctx);
+}
+
+static bool evict_unclaimed_recv_ctx(void)
+{
+    for (size_t i = 0; i < ARRAY_SIZE(recv_ctxs); i++) {
+        struct isotp_fast_recv_ctx *rctx = &recv_ctxs[i];
+
+        if (atomic_get(&rctx->in_use) && !atomic_get(&rctx->retired) && recv_ctx_is_unclaimed(rctx)) {
+            LOG_DBG("Dropping unclaimed message from %x", rctx->rx_addr.ext_id);
+            free_recv_ctx(rctx);
+            return true;
+        }
+    }
+    return false;
+}
+#endif /* CONFIG_ISOTP_FAST_BLOCKING_RECEIVE */
+
 static void free_recv_ctx_if_unowned(struct isotp_fast_recv_ctx *rctx)
 {
-#ifdef ISOTP_FAST_RECEIVE_QUEUE
-    if (rctx->pending) {
-        return;
-    }
-#endif
+#ifdef CONFIG_ISOTP_FAST_BLOCKING_RECEIVE
+    /* Kept until isotp_fast_recv() has had it. If nobody asks, the next message from the
+     * same sender replaces it, or it goes when room is needed (see get_recv_ctx()). */
+    ARG_UNUSED(rctx);
+#else
     free_recv_ctx(rctx);
+#endif
 }
 
 static int get_recv_ctx(struct isotp_fast_ctx *ctx, struct isotp_fast_addr rx_addr, bool create_if_not_found,
                         struct isotp_fast_recv_ctx **rctx)
 {
     struct isotp_fast_recv_ctx *context;
+    struct isotp_fast_recv_ctx *found = NULL;
 
+    k_mutex_lock(&ctx_lock, K_FOREVER);
     SYS_SLIST_FOR_EACH_CONTAINER(&ctx->isotp_recv_ctx_list, context, node)
     {
         if (isotp_fast_addr_equal(&context->rx_addr, &rx_addr)) {
-            LOG_DBG("Found existing receive context %x", rx_addr.ext_id);
-            *rctx = context;
-            context->frag = net_buf_alloc(&isotp_rx_pool, K_NO_WAIT);
-            if (context->frag == NULL) {
-                LOG_ERR("No free buffers");
-                free_recv_ctx(*rctx);
-                return ISOTP_NO_NET_BUF_LEFT;
-            }
-#ifndef ISOTP_FAST_RECEIVE_QUEUE
-            net_buf_frag_add(context->buffer, context->frag);
+            found = context;
+            break;
+        }
+    }
+    k_mutex_unlock(&ctx_lock);
+
+#ifdef CONFIG_ISOTP_FAST_BLOCKING_RECEIVE
+    if (found != NULL && recv_ctx_is_unclaimed(found)) {
+        LOG_DBG("Dropping unclaimed message from %x", rx_addr.ext_id);
+        free_recv_ctx(found);
+        found = NULL;
+    }
 #endif
+
+    if (found != NULL) {
+        context = found;
+        LOG_DBG("Found existing receive context %x", rx_addr.ext_id);
+        *rctx = context;
+        if (context->frag != NULL && context->frag->len == 0) {
+            /* the buffer for the frame before was not used */
             return 0;
         }
+        context->frag = frag_alloc();
+        if (context->frag == NULL) {
+            LOG_ERR("No free buffers");
+            free_recv_ctx(*rctx);
+            return ISOTP_NO_NET_BUF_LEFT;
+        }
+#ifndef ISOTP_FAST_RECEIVE_QUEUE
+        frag_append(context->buffer, context->frag);
+#endif
+        return 0;
     }
 
     if (create_if_not_found) {
         context = alloc_recv_ctx();
+#ifdef CONFIG_ISOTP_FAST_BLOCKING_RECEIVE
+        if (context == NULL && evict_unclaimed_recv_ctx()) {
+            context = alloc_recv_ctx();
+        }
+#endif
         if (context == NULL) {
             LOG_ERR("No space for receive context.");
             return ISOTP_NO_CTX_LEFT;
         }
-        context->buffer = net_buf_alloc(&isotp_rx_pool, K_NO_WAIT);
+        context->buffer = frag_alloc();
         if (!context->buffer) {
             atomic_clear(&context->in_use);
             LOG_ERR("No net bufs.");
@@ -261,12 +446,14 @@ static int get_recv_ctx(struct isotp_fast_ctx *ctx, struct isotp_fast_addr rx_ad
         context->error = 0;
         atomic_clear(&context->pending_cb);
     #ifdef ISOTP_FAST_RECEIVE_QUEUE
-        k_msgq_init(&context->recv_queue, context->recv_queue_pool, sizeof(struct net_buf *),
+        k_msgq_init(&context->recv_queue, (char *)context->recv_queue_pool, sizeof(struct net_buf *),
                     CONFIG_ISOTP_FAST_RX_MAX_PACKET_COUNT);
         LOG_DBG("Queue of length %d created", k_msgq_num_free_get(&context->recv_queue));
     #endif
         timer_stop(&context->timer);
+        k_mutex_lock(&ctx_lock, K_FOREVER);
         sys_slist_append(&ctx->isotp_recv_ctx_list, &context->node);
+        k_mutex_unlock(&ctx_lock);
         LOG_DBG("Created new receive context %x", rx_addr.ext_id);
 
         return 0;
@@ -356,17 +543,22 @@ static inline uint32_t receive_get_sf_length(uint8_t *data, int *index)
     return len;
 }
 
-static void receive_can_tx(const struct device *dev, int error, void *arg)
+/* Runs in the sender thread: only leaves word for the state machine */
+static void receive_can_tx(int error, void *arg)
 {
     struct isotp_fast_recv_ctx *rctx = (struct isotp_fast_recv_ctx *)arg;
 
-    ARG_UNUSED(dev);
+    if (error != 0) {
+        atomic_cas(&rctx->tx_error, 0, error);
+    }
 
-    atomic_dec(&rctx->pending_cb);
+    if (atomic_dec(&rctx->pending_cb) == 1 && atomic_cas(&rctx->retired, 1, 0)) {
+        /* the transfer is over already */
+        release_recv_ctx(rctx);
+        return;
+    }
 
     if (error != 0) {
-        LOG_ERR("Error sending FC frame (%d)", error);
-        receive_report_error(rctx, ISOTP_N_ERROR);
         set_recv_work_pending(rctx);
     }
 }
@@ -393,9 +585,9 @@ static void receive_send_fc(struct isotp_fast_recv_ctx *rctx, uint8_t fs)
     frame.dlc = can_bytes_to_dlc(payload_len);
 
     atomic_inc(&rctx->pending_cb);
-    ret = can_send(rctx->ctx->can_dev, &frame, K_MSEC(ISOTP_A_TIMEOUT_MS), receive_can_tx, rctx);
+    ret = can_sender_submit(rctx->ctx->can_dev, &frame, receive_can_tx, rctx);
     if (ret) {
-        /* the completion callback never fires for a frame that was not queued */
+        /* no report will come for it */
         atomic_dec(&rctx->pending_cb);
         LOG_ERR("Can't send FC, (%d)", ret);
         receive_report_error(rctx, ISOTP_N_TIMEOUT_A);
@@ -413,27 +605,35 @@ static void notify_waiting_receiver(struct isotp_fast_recv_ctx *rctx)
             == (rctx->rx_addr.ext_id & awaiter->sender.mask))
         {
             LOG_DBG("Matched waiting receiver %x:%x to sender %x", awaiter->sender.id,
-                    awaiter->sender.mask, rctx->rx_addr);
+                    awaiter->sender.mask, rctx->rx_addr.ext_id);
             awaiter->rctx = rctx;
             rctx->pending = true;
+            if (rctx->error) {
+                /* What had arrived and has not been read is of no use any more. Purging
+                 * the queue also wakes a receiver that is waiting for more, so that it
+                 * sees the error. */
+                drain_recv_queue(rctx);
+                k_msgq_purge(&rctx->recv_queue);
+            }
             if (k_sem_count_get(&awaiter->sem) == 0) {
                 k_sem_give(&awaiter->sem);
-            }
-            else if (rctx->error) {
-                /* if error state, we might already be waiting on the queue for the next
-                   message, so purge the queue to unblock the waiter so it will see the error */
-                k_msgq_purge(&rctx->recv_queue);
             }
             return;
         }
     }
 
-    LOG_DBG("No matching receiver for sender %x", rctx->rx_addr);
+    LOG_DBG("No matching receiver for sender %x", rctx->rx_addr.ext_id);
 }
 #endif
 
 static void receive_state_machine(struct isotp_fast_recv_ctx *rctx)
 {
+    int tx_error = (int)atomic_set(&rctx->tx_error, 0);
+    if (tx_error != 0) {
+        LOG_ERR("Error sending FC frame (%d)", tx_error);
+        receive_report_error(rctx, ISOTP_N_ERROR);
+    }
+
 #ifdef CONFIG_ISOTP_FAST_PER_FRAME_DISPATCH
     struct net_buf *frag;
     while (k_msgq_get(&rctx->recv_queue, &frag, K_NO_WAIT) == 0) {
@@ -441,7 +641,7 @@ static void receive_state_machine(struct isotp_fast_recv_ctx *rctx)
         LOG_DBG("Remaining length %d (%d), enqueued %d", *p_rem_len, rctx->rem_len,
                 k_msgq_num_used_get(&rctx->recv_queue));
         rctx->ctx->recv_callback(frag, *p_rem_len, rctx->rx_addr, rctx->ctx->recv_cb_arg);
-        net_buf_unref(frag);
+        frag_free(frag);
     }
 #endif
 
@@ -457,7 +657,7 @@ static void receive_state_machine(struct isotp_fast_recv_ctx *rctx)
             break;
 
         case ISOTP_RX_STATE_PROCESS_FF:
-            LOG_DBG("SM process FF. Length: %d", rctx->rem_len + rctx->frag->len);
+            LOG_DBG("SM process FF. Length to come: %d", rctx->rem_len);
             if (rctx->ctx->opts->bs == 0
                 && rctx->rem_len > CONFIG_ISOTP_FAST_RX_MAX_PACKET_COUNT * (CAN_MAX_DLEN - 1))
             {
@@ -545,7 +745,8 @@ static void receive_state_machine(struct isotp_fast_recv_ctx *rctx)
     }
 }
 
-static void process_ff_sf(struct isotp_fast_recv_ctx *rctx, struct can_frame *frame)
+/* Returns false if the frame is not the start of a message, and is to be ignored */
+static bool process_ff_sf(struct isotp_fast_recv_ctx *rctx, struct can_frame *frame)
 {
     int index = 0;
     uint8_t payload_len;
@@ -555,7 +756,7 @@ static void process_ff_sf(struct isotp_fast_recv_ctx *rctx, struct can_frame *fr
             LOG_DBG("Got FF IRQ");
             if (frame->dlc != ISOTP_FF_DL_MIN) {
                 LOG_DBG("FF DLC invalid. Ignore");
-                return;
+                return false;
             }
 
             rctx->rem_len = receive_get_ff_length(frame->data);
@@ -569,12 +770,12 @@ static void process_ff_sf(struct isotp_fast_recv_ctx *rctx, struct can_frame *fr
         case ISOTP_PCI_TYPE_SF:
             LOG_DBG("Got SF IRQ");
             rctx->rem_len = receive_get_sf_length(frame->data, &index);
-            payload_len = MIN(rctx->rem_len, CAN_MAX_DLEN - index);
-            LOG_DBG("SF length %d", payload_len);
-            if (payload_len > can_dlc_to_bytes(frame->dlc)) {
+            if (rctx->rem_len == 0 || rctx->rem_len > can_dlc_to_bytes(frame->dlc) - index) {
                 LOG_DBG("SF DL does not fit. Ignore");
-                return;
+                return false;
             }
+            payload_len = rctx->rem_len;
+            LOG_DBG("SF length %d", payload_len);
 
             rctx->state = ISOTP_RX_STATE_PROCESS_SF;
             break;
@@ -582,20 +783,16 @@ static void process_ff_sf(struct isotp_fast_recv_ctx *rctx, struct can_frame *fr
         default:
             LOG_DBG("Got unexpected frame. Ignore");
             receive_report_error(rctx, ISOTP_N_UNEXP_PDU);
-            set_recv_work_pending(rctx);
-            return;
+            return true;
     }
 
-    LOG_DBG("Current buffer size %d; adding %d", rctx->buffer->len, payload_len);
+    LOG_DBG("Adding %d", payload_len);
     net_buf_add_mem(rctx->frag, &frame->data[index], payload_len);
     rctx->rem_len -= payload_len;
 #ifdef ISOTP_FAST_RECEIVE_QUEUE
-    int *p_rem_len = net_buf_user_data(rctx->frag);
-    *p_rem_len = rctx->rem_len;
-    k_msgq_put(&rctx->recv_queue, &rctx->frag, K_NO_WAIT);
-    LOG_DBG("Enqueued item; remaining length %d, queue size %d", *p_rem_len,
-            k_msgq_num_used_get(&rctx->recv_queue));
+    queue_frag(rctx);
 #endif
+    return true;
 }
 
 static void process_cf(struct isotp_fast_recv_ctx *rctx, struct can_frame *frame)
@@ -626,11 +823,7 @@ static void process_cf(struct isotp_fast_recv_ctx *rctx, struct can_frame *frame
     net_buf_add_mem(rctx->frag, &frame->data[index], data_len);
     rctx->rem_len -= data_len;
 #ifdef ISOTP_FAST_RECEIVE_QUEUE
-    int *p_rem_len = net_buf_user_data(rctx->frag);
-    *p_rem_len = rctx->rem_len;
-    k_msgq_put(&rctx->recv_queue, &rctx->frag, K_NO_WAIT); /* what if this fails? */
-    LOG_DBG("Enqueued item; remaining length %d, queue size %d", *p_rem_len,
-            k_msgq_num_used_get(&rctx->recv_queue));
+    queue_frag(rctx);
 #endif
     LOG_DBG("Added %d bytes; %d bytes remaining", data_len, rctx->rem_len);
 
@@ -689,7 +882,11 @@ static void receive_can_rx(struct isotp_fast_ctx *ctx, struct isotp_fast_addr se
 
     switch (rctx->state) {
         case ISOTP_RX_STATE_WAIT_FF_SF:
-            process_ff_sf(rctx, frame);
+            if (!process_ff_sf(rctx, frame)) {
+                /* not the start of a message */
+                free_recv_ctx(rctx);
+                return;
+            }
             break;
 
         case ISOTP_RX_STATE_WAIT_CF:
@@ -745,7 +942,6 @@ static void send_process_fc(struct isotp_fast_send_ctx *sctx, struct can_frame *
         case ISOTP_PCI_FS_CTS:
             sctx->state = ISOTP_TX_SEND_CF;
             sctx->wft = 0;
-            k_sem_reset(&sctx->sem);
             sctx->bs = *data++;
             sctx->stmin = *data++;
             LOG_DBG("Got CTS. BS: %d, STmin: %d", sctx->bs, sctx->stmin);
@@ -817,7 +1013,7 @@ static void run_expired_timers(void)
         struct isotp_fast_recv_ctx *rctx = &recv_ctxs[i];
 
         k_mutex_lock(&work_lock, K_FOREVER);
-        if (atomic_get(&rctx->in_use) && atomic_get(&rctx->timer.active)
+        if (atomic_get(&rctx->in_use) && !atomic_get(&rctx->retired) && atomic_get(&rctx->timer.active)
             && timer_remaining(&rctx->timer, now) <= 0) {
             timer_stop(&rctx->timer);
             receive_timeout_handler(rctx);
@@ -829,7 +1025,7 @@ static void run_expired_timers(void)
         struct isotp_fast_send_ctx *sctx = &send_ctxs[i];
 
         k_mutex_lock(&work_lock, K_FOREVER);
-        if (atomic_get(&sctx->in_use) && atomic_get(&sctx->timer.active)
+        if (atomic_get(&sctx->in_use) && !atomic_get(&sctx->retired) && atomic_get(&sctx->timer.active)
             && timer_remaining(&sctx->timer, now) <= 0) {
             timer_stop(&sctx->timer);
             send_timeout_handler(sctx);
@@ -873,7 +1069,8 @@ static void run_pending_work(void)
         struct isotp_fast_recv_ctx *rctx = &recv_ctxs[i];
 
         k_mutex_lock(&work_lock, K_FOREVER);
-        if (atomic_get(&rctx->in_use) && atomic_cas(&rctx->work_pending, 1, 0)) {
+        if (atomic_get(&rctx->in_use) && !atomic_get(&rctx->retired)
+            && atomic_cas(&rctx->work_pending, 1, 0)) {
             receive_state_machine(rctx);
         }
         k_mutex_unlock(&work_lock);
@@ -883,7 +1080,8 @@ static void run_pending_work(void)
         struct isotp_fast_send_ctx *sctx = &send_ctxs[i];
 
         k_mutex_lock(&work_lock, K_FOREVER);
-        if (atomic_get(&sctx->in_use) && atomic_cas(&sctx->work_pending, 1, 0)) {
+        if (atomic_get(&sctx->in_use) && !atomic_get(&sctx->retired)
+            && atomic_cas(&sctx->work_pending, 1, 0)) {
             send_state_machine(sctx);
         }
         k_mutex_unlock(&work_lock);
@@ -926,13 +1124,9 @@ static void isotp_fast_thread_main(void *p1, void *p2, void *p3)
             while (k_msgq_get(&queue->msgq, &frame, K_NO_WAIT) == 0) {
                 k_mutex_lock(&rx_queues_lock, K_FOREVER);
                 if (queue->ctx != NULL) {
-                    /* TODO: The CAN TX callbacks of a transfer still run in interrupt
-                     * context. They rely on a frame being processed without
-                     * interruption, as it was when this was done in the driver's RX
-                     * interrupt. Remove once they have moved into this thread. */
-                    unsigned int key = irq_lock();
+                    k_mutex_lock(&work_lock, K_FOREVER);
                     process_frame(queue->ctx, &frame);
-                    irq_unlock(key);
+                    k_mutex_unlock(&work_lock);
                 }
                 k_mutex_unlock(&rx_queues_lock);
             }
@@ -1012,17 +1206,21 @@ static void process_frame(struct isotp_fast_ctx *ctx, struct can_frame *frame)
     }
 }
 
-static void send_can_tx_callback(const struct device *dev, int error, void *arg)
+/* Runs in the sender thread: only leaves word for the state machine */
+static void send_can_tx_callback(int error, void *arg)
 {
     struct isotp_fast_send_ctx *sctx = arg;
 
-    ARG_UNUSED(dev);
+    if (error != 0) {
+        atomic_cas(&sctx->tx_error, 0, error);
+    }
 
-    atomic_dec(&sctx->pending_cb);
-    k_sem_give(&sctx->sem);
+    if (atomic_dec(&sctx->pending_cb) == 1 && atomic_cas(&sctx->retired, 1, 0)) {
+        /* the transfer is over already */
+        release_send_ctx(sctx);
+        return;
+    }
 
-    /* What happens next is for the state machine to decide. This callback can run
-     * before can_send() has even returned to it, so it must not act on the state. */
     set_send_work_pending(sctx);
 }
 
@@ -1058,10 +1256,9 @@ static inline int send_ff(struct isotp_fast_send_ctx *sctx)
     sctx->data += size;
     frame.dlc = can_bytes_to_dlc(CAN_MAX_DLEN);
     atomic_inc(&sctx->pending_cb);
-    ret = can_send(sctx->ctx->can_dev, &frame, K_MSEC(ISOTP_A_TIMEOUT_MS), send_can_tx_callback,
-                   sctx);
+    ret = can_sender_submit(sctx->ctx->can_dev, &frame, send_can_tx_callback, sctx);
     if (ret != 0) {
-        /* the completion callback never fires for a frame that was not queued */
+        /* no report will come for it */
         atomic_dec(&sctx->pending_cb);
     }
     return ret;
@@ -1086,14 +1283,13 @@ static inline int send_cf(struct isotp_fast_send_ctx *sctx)
 
     frame.dlc = can_bytes_to_dlc(len + index);
     atomic_inc(&sctx->pending_cb);
-    ret = can_send(sctx->ctx->can_dev, &frame, K_MSEC(ISOTP_A_TIMEOUT_MS), send_can_tx_callback,
-                   sctx);
+    ret = can_sender_submit(sctx->ctx->can_dev, &frame, send_can_tx_callback, sctx);
     if (ret == 0) {
         sctx->sn++;
         sctx->bs--;
     }
     else {
-        /* the completion callback never fires for a frame that was not queued */
+        /* no report will come for it */
         atomic_dec(&sctx->pending_cb);
     }
 
@@ -1104,6 +1300,13 @@ static inline int send_cf(struct isotp_fast_send_ctx *sctx)
 static void send_state_machine(struct isotp_fast_send_ctx *sctx)
 {
     int ret;
+
+    int tx_error = (int)atomic_set(&sctx->tx_error, 0);
+    if (tx_error != 0 && sctx->state != ISOTP_TX_STATE_RESET) {
+        LOG_ERR("Error sending frame to %x (%d)", sctx->tx_addr.ext_id, tx_error);
+        send_report_error(sctx, (int8_t)tx_error);
+    }
+
     switch (sctx->state) {
         case ISOTP_TX_SEND_FF:
             send_ff(sctx);
@@ -1113,33 +1316,33 @@ static void send_state_machine(struct isotp_fast_send_ctx *sctx)
 
         case ISOTP_TX_SEND_CF:
             timer_stop(&sctx->timer);
-            do {
-                ret = send_cf(sctx);
-                if (!ret) {
-                    sctx->state = ISOTP_TX_WAIT_BACKLOG;
-                    break;
-                }
+            if (atomic_get(&sctx->pending_cb) > 0) {
+                /* one frame at a time: the sender's report on the frame before runs this again */
+                break;
+            }
 
-                if (ret < 0) {
-                    LOG_ERR("Failed to send CF");
-                    send_report_error(sctx, ret == -EAGAIN ? ISOTP_N_TIMEOUT_A : ISOTP_N_ERROR);
-                    break;
-                }
+            ret = send_cf(sctx);
+            if (!ret) {
+                sctx->state = ISOTP_TX_WAIT_BACKLOG;
+                break;
+            }
 
-                if (sctx->ctx->opts->bs && !sctx->bs) {
-                    timer_start(&sctx->timer, K_MSEC(ISOTP_BS_TIMEOUT_MS));
-                    sctx->state = ISOTP_TX_WAIT_FC;
-                    LOG_DBG("BS reached. Wait for FC again");
-                    break;
-                }
-                else if (sctx->stmin) {
-                    sctx->state = ISOTP_TX_WAIT_ST;
-                    break;
-                }
+            if (ret < 0) {
+                LOG_ERR("Failed to send CF");
+                send_report_error(sctx, ret == -EAGAIN ? ISOTP_N_TIMEOUT_A : ISOTP_N_ERROR);
+                set_send_work_pending(sctx);
+                break;
+            }
 
-                /* Ensure FIFO style transmission of CF */
-                k_sem_take(&sctx->sem, K_FOREVER);
-            } while (ret > 0);
+            if (sctx->ctx->opts->bs && !sctx->bs) {
+                timer_start(&sctx->timer, K_MSEC(ISOTP_BS_TIMEOUT_MS));
+                sctx->state = ISOTP_TX_WAIT_FC;
+                LOG_DBG("BS reached. Wait for FC again");
+            }
+            else if (sctx->stmin) {
+                sctx->state = ISOTP_TX_WAIT_ST;
+            }
+            /* else the next frame follows as soon as this one has gone out */
             break;
 
         case ISOTP_TX_WAIT_ST:
@@ -1278,6 +1481,9 @@ int isotp_fast_bind(struct isotp_fast_ctx *ctx, const struct device *can_dev,
 static void free_recv_await_ctx(struct isotp_fast_ctx *ctx, struct isotp_fast_recv_await_ctx *actx)
 {
     sys_slist_find_and_remove(&ctx->wait_recv_list, &actx->node);
+    if (actx->partial) {
+        frag_free(actx->partial);
+    }
     if (actx->rctx) {
         free_recv_ctx(actx->rctx);
     }
@@ -1403,9 +1609,15 @@ int isotp_fast_unbind(struct isotp_fast_ctx *ctx)
 int isotp_fast_recv(struct isotp_fast_ctx *ctx, struct can_filter sender, uint8_t *buf, size_t size,
                     k_timeout_t timeout)
 {
-    /* first try to find in-flight context */
     bool found = false;
     struct isotp_fast_recv_await_ctx *actx;
+    int ret;
+
+    /* The transfers belong to the ISO-TP thread as much as to the caller: they are only
+     * looked at with the lock held, which is let go of while waiting. */
+    k_mutex_lock(&work_lock, K_FOREVER);
+
+    /* first see whether the caller is in the middle of a message */
     SYS_SLIST_FOR_EACH_CONTAINER(&ctx->wait_recv_list, actx, node)
     {
         if (actx->sender.id == sender.id && actx->sender.mask == sender.mask) {
@@ -1414,42 +1626,45 @@ int isotp_fast_recv(struct isotp_fast_ctx *ctx, struct can_filter sender, uint8_
         }
     }
 
-    int ret;
     if (!found) {
-        /* create a new context */
         LOG_DBG("Creating new await context matching sender %x:%x", sender.id, sender.mask);
         int err = k_mem_slab_alloc(&isotp_recv_await_ctx_slab, (void **)&actx, K_NO_WAIT);
         if (err != 0) {
+            k_mutex_unlock(&work_lock);
             return ISOTP_NO_CTX_LEFT;
         }
 
         actx->sender = sender;
+        actx->rctx = NULL;
+        actx->partial = NULL;
         k_sem_init(&actx->sem, 0, 1);
         sys_slist_append(&ctx->wait_recv_list, &actx->node);
 
-        /* try to find matching receive context in case there is already one pending */
+        /* a message may be on its way, or may have arrived, already */
         struct isotp_fast_recv_ctx *rctx;
-        bool wait = true;
         SYS_SLIST_FOR_EACH_CONTAINER(&ctx->isotp_recv_ctx_list, rctx, node)
         {
             // TODO: handle extended addressing
-            if ((sender.id & sender.mask) == (rctx->rx_addr.ext_id & sender.mask) && !rctx->pending)
+            if ((sender.id & sender.mask) == (rctx->rx_addr.ext_id & sender.mask)
+                && !recv_ctx_is_claimed(rctx))
             {
                 LOG_DBG("Matched await context %x:%x to sender %x", sender.id, sender.mask,
                         rctx->rx_addr.ext_id);
                 actx->rctx = rctx;
                 rctx->pending = true;
-                wait = false;
                 break;
             }
         }
 
-        if (wait) {
-            /* completely new, so wait for something to happen */
+        if (actx->rctx == NULL) {
+            /* nothing yet, so wait for something to happen */
             LOG_DBG("Waiting for message matching %x:%x", sender.id, sender.mask);
+            k_mutex_unlock(&work_lock);
             ret = k_sem_take(&actx->sem, timeout);
-            if (ret == -EAGAIN) {
+            k_mutex_lock(&work_lock, K_FOREVER);
+            if (ret != 0 && actx->rctx == NULL) {
                 free_recv_await_ctx(ctx, actx);
+                k_mutex_unlock(&work_lock);
                 LOG_DBG("Timed out waiting for first message");
                 return ISOTP_RECV_TIMEOUT;
             }
@@ -1457,63 +1672,81 @@ int isotp_fast_recv(struct isotp_fast_ctx *ctx, struct can_filter sender, uint8_
         }
     }
 
-    if (actx->rctx->error != 0) {
-        LOG_DBG("Error %d occurred", actx->rctx->error);
-        ret = actx->rctx->error;
-        free_recv_await_ctx(ctx, actx);
-        return ret;
-    }
-
+    struct isotp_fast_recv_ctx *rctx = actx->rctx;
     struct net_buf *frag;
     int pos = 0;
-    int rem_len = 0;
-    while ((ret = k_msgq_get(&actx->rctx->recv_queue, &frag, timeout)) == 0) {
-        if (actx->rctx->error != 0) {
-            LOG_DBG("Error %d occurred", actx->rctx->error);
-            ret = actx->rctx->error;
-            free_recv_await_ctx(ctx, actx);
-            return ret;
+    bool complete = false;
+
+    /* what has been received is handed over before an error is reported */
+    while (true) {
+        if (actx->partial != NULL) {
+            /* the piece that the call before could not take all of */
+            frag = actx->partial;
+            actx->partial = NULL;
         }
-        if (pos == 0) {
-            LOG_DBG("New messages received");
+        else {
+            ret = k_msgq_get(&rctx->recv_queue, &frag, K_NO_WAIT);
+            if (ret != 0) {
+                if (rctx->error != 0) {
+                    break;
+                }
+                /* wait for more of the message to arrive */
+                k_mutex_unlock(&work_lock);
+                ret = k_msgq_get(&rctx->recv_queue, &frag, timeout);
+                k_mutex_lock(&work_lock, K_FOREVER);
+                if (ret != 0) {
+                    break;
+                }
+            }
         }
-        rem_len = *(int *)net_buf_user_data(frag);
-        LOG_DBG("Remaining length %d, enqueued %d", rem_len,
-                k_msgq_num_used_get(&actx->rctx->recv_queue));
-        int len = MIN(frag->len, size - pos);
+
+        int rem_len = *(int *)net_buf_user_data(frag);
+        LOG_DBG("Remaining length %d, enqueued %d", rem_len, k_msgq_num_used_get(&rctx->recv_queue));
+        int len = MIN((int)frag->len, (int)size - pos);
         memcpy(buf, frag->data, len);
-        net_buf_unref(frag);
         pos += len;
         buf += len;
-        if (size - pos < (CAN_MAX_DLEN - 1) && rem_len > (CAN_MAX_DLEN - 1)) {
-            /* user recv buffer full */
+        if (len < (int)frag->len) {
+            /* the rest of this piece is for the next call */
+            net_buf_pull(frag, len);
+            actx->partial = frag;
+            break;
+        }
+        frag_free(frag);
+        if (rem_len == 0) {
+            complete = true;
+            break;
+        }
+        if ((int)size - pos < (int)(CAN_MAX_DLEN - 1) && rem_len > (int)(CAN_MAX_DLEN - 1)) {
             LOG_DBG("Buffer full; returning");
             break;
         }
-        if (rem_len == 0) {
-            break;
-        }
     }
-    actx->rctx->pending = false;
-    if (rem_len == 0) {
+
+    rctx->pending = false;
+    if (complete) {
+        free_recv_await_ctx(ctx, actx);
+        ret = pos;
+    }
+    else if (pos > 0) {
+        /* the rest, or the error that ended it, is for the next call */
+        ret = pos;
+    }
+    else if (rctx->error != 0) {
+        LOG_DBG("Error %d occurred", rctx->error);
+        ret = rctx->error;
         free_recv_await_ctx(ctx, actx);
     }
-    if (ret == -EAGAIN) {
-        free_recv_await_ctx(ctx, actx);
+    else {
         LOG_DBG("Timed out waiting on more packets");
-        return ISOTP_RECV_TIMEOUT;
+        free_recv_await_ctx(ctx, actx);
+        ret = ISOTP_RECV_TIMEOUT;
     }
-    return pos;
+
+    k_mutex_unlock(&work_lock);
+    return ret;
 }
 #endif /* CONFIG_ISOTP_FAST_BLOCKING_RECEIVE */
-
-static void isotp_fast_sent_single_cb(const struct device *dev, int error, void *arg)
-{
-    struct isotp_fast_send_ctx *ctx = arg;
-    atomic_dec(&ctx->pending_cb);
-    ctx->ctx->sent_callback(error, ctx->tx_addr, ctx->cb_arg);
-    free_send_ctx(ctx);
-}
 
 int isotp_fast_send(struct isotp_fast_ctx *ctx, const uint8_t *data, size_t len,
                     const struct isotp_fast_addr target_addr, void *cb_arg)
@@ -1541,13 +1774,18 @@ int isotp_fast_send(struct isotp_fast_ctx *ctx, const uint8_t *data, size_t len,
             return ISOTP_NO_NET_BUF_LEFT;
         }
         context->cb_arg = cb_arg;
+        bool fresh = context->state == ISOTP_TX_SEND_FF;
+        if (fresh) {
+            /* finished by the state machine once the sender has reported on the frame */
+            context->state = ISOTP_TX_WAIT_BACKLOG;
+        }
         atomic_inc(&context->pending_cb);
-        ret = can_send(ctx->can_dev, &frame, K_MSEC(ISOTP_A_TIMEOUT_MS), isotp_fast_sent_single_cb, context);
+        ret = can_sender_submit(ctx->can_dev, &frame, send_can_tx_callback, context);
         if (ret != 0) {
-            /* The completion callback (which normally frees the context)
-             * never fires for a frame that was not queued */
+            /* no report will come for it */
             atomic_dec(&context->pending_cb);
-            if (context->state == ISOTP_TX_SEND_FF && atomic_get(&context->pending_cb) == 0) {
+            if (fresh && atomic_get(&context->pending_cb) == 0) {
+                context->state = ISOTP_TX_STATE_RESET;
                 free_send_ctx(context);
             }
         }

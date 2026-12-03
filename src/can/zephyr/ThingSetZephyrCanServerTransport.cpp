@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "thingset++/can/zephyr/ThingSetZephyrCanServerTransport.hpp"
+#include <canbus/can_sender.h>
 #include "thingset++/can/zephyr/CanFrame.hpp"
 #include "thingset++/ThingSetStatus.hpp"
 #include "thingset++/internal/logging.hpp"
@@ -29,8 +30,9 @@ bool ThingSetZephyrCanServerTransport::doPublish(const Can::CanID &id, uint8_t *
     memcpy(frame.getData(), buffer, length);
     frame.setLength(length);
     frame.setFd(true);
-    int result =
-        can_send(_requestResponseContext.getInterface().getDevice(), frame.getFrame(), K_MSEC(CONFIG_THINGSET_PLUS_PLUS_CAN_REPORT_SEND_TIMEOUT), nullptr, nullptr);
+    /* can_send() without a callback blocks for ever if no node acknowledges the frame */
+    int result = can_sender_send(_requestResponseContext.getInterface().getDevice(), frame.getFrame(),
+                                 K_MSEC(CONFIG_THINGSET_PLUS_PLUS_CAN_REPORT_SEND_TIMEOUT));
     return result == 0;
 }
 

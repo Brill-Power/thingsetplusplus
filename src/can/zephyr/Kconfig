@@ -18,8 +18,37 @@ config THINGSET_PLUS_PLUS_CAN_REPORT_SEND_TIMEOUT
 	range 0 100
 	default 30
 	help
-	  Timeout in milliseconds to wait for a report frame to be successfully
-	  submitted to the CAN TX FIFO.
+	  Timeout in milliseconds to wait for a report frame to have been sent.
+	  If it has not been by then, publishing fails.
+
+config THINGSET_PLUS_PLUS_CAN_SENDER_THREAD_STACK_SIZE
+	int "Stack size of the CAN sender thread"
+	default 512
+
+config THINGSET_PLUS_PLUS_CAN_SENDER_THREAD_PRIORITY
+	int "Priority of the CAN sender thread"
+	default 5
+	range 0 NUM_PREEMPT_PRIORITIES
+	help
+	  Preemptible priority of the thread that sends CAN frames, and waits
+	  for each of them to have been sent.
+
+config THINGSET_PLUS_PLUS_CAN_SENDER_QUEUE_DEPTH
+	int "Number of CAN frames that can wait to be sent"
+	default 8
+	help
+	  Frames wait here for the ones ahead of them to have been sent. When
+	  the bus is down, this is how many pile up before sending fails
+	  straight away.
+
+config THINGSET_PLUS_PLUS_CAN_SENDER_MAX_WAITERS
+	int "Number of threads that can wait for a CAN frame to be sent"
+	default 4
+	help
+	  Publishing a report waits for each of its frames. A wait that timed
+	  out keeps its place until the frame has been dealt with, so this is
+	  also how many timed-out sends there can be before publishing fails
+	  straight away.
 
 config THINGSET_PLUS_PLUS_CAN_NODE_ADDRESS_MIN
 	hex "ThingSet CAN minimum node address"
