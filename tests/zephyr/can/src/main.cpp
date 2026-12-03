@@ -585,7 +585,7 @@ static void bindLatecomer()
         nullptr, nullptr, nullptr, 2, K_USER | K_INHERIT_PERMS, K_NO_WAIT);
 
     {
-        /* on the server's controller, to hear the other node, which sends from the client's */
+        /* on the server's controller, to receive from the other node, which sends from the client's */
         static Shared<ThingSetZephyrCanInterface> room;
         Local<ThingSetZephyrCanInterface> latecomer(room, [] { return ThingSetZephyrCanInterface(serverCanDevice); });
         if (latecomer->bind(0x30)) {
@@ -778,7 +778,7 @@ ZTEST_USER(ZephyrClientServer, test_connect_fails_when_filters_exhausted)
     zassert_true(transport->connect(), "connect() must succeed again once filters are free");
 }
 
-/* Without filters to hear the claims of other nodes, bind() fails at once and keeps nothing */
+/* Without filters to receive the claims of other nodes, bind() fails at once and keeps nothing */
 ZTEST_USER(ZephyrClientServer, test_bind_fails_when_filters_exhausted)
 {
     struct can_filter filter = {
@@ -1006,7 +1006,7 @@ ZTEST_USER(ZephyrReports, test_report_fails_without_acknowledgement)
 #endif
 }
 
-/* Without memory for another decoder, a node goes unheard until there is. Needs a heap of a
+/* Without memory for another decoder, the reports of a node are dropped until there is. Needs a heap of a
  * fixed size, as with user mode. */
 #if defined(CONFIG_COMMON_LIBC_MALLOC_ARENA_SIZE) && CONFIG_COMMON_LIBC_MALLOC_ARENA_SIZE > 0
 #define HEAP_CAN_BE_USED_UP 1
@@ -1015,7 +1015,7 @@ static void *heapBlocks[CONFIG_COMMON_LIBC_MALLOC_ARENA_SIZE / 16];
 
 ZTEST_USER(ZephyrReports, test_report_from_node_there_is_no_memory_for)
 {
-    /* a report in one frame from a node that has not been heard before: subset 0, { 1: 2 } */
+    /* a report in one frame from a new node: subset 0, { 1: 2 } */
     const uint8_t payload[] = { 0x00, 0xA1, 0x01, 0x02 };
     const Can::CanID newNode = Can::CanID()
                                    .setMessagePriority(Can::MessagePriority::reportLow)
@@ -1048,7 +1048,7 @@ ZTEST_USER(ZephyrReports, test_report_from_node_there_is_no_memory_for)
     zassert_ok(k_sem_take(report.arrived, K_SECONDS(1)), "no report received from the new node");
     zassert_equal(0x77, report.source, "report from 0x%x", report.source);
 
-    /* and from the node that was being heard all along */
+    /* and from the node that was known all along */
     auto server = ThingSetServerBuilder::build(canServerTransport);
     k_sem_reset(report.arrived);
     zassert_true(server.publish(totalVoltage));

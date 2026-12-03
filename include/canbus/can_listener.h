@@ -38,7 +38,7 @@ int can_listener_start(const struct device *dev, const struct can_filter *filter
                        can_listener_entry_t entry, void *user_data);
 
 /**
- * Waits for the next frame. To be called from the listener's thread.
+ * Waits for the next frame. To be called by the listener thread.
  *
  * @retval 0 if a frame was received
  * @retval -EAGAIN if none arrived in time
