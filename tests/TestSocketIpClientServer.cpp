@@ -449,8 +449,6 @@ TEST(SocketIpClientServer, UnrecognisedRequestGetsBadRequest)
 // binary update of the root: the ID 0x300 to 25.0
 static const uint8_t updateTo25[] = { (uint8_t)ThingSetBinaryRequestType::update, 0x00, 0xa1, 0x19, 0x03, 0x00, 0xfa, 0x41, 0xc8, 0x00, 0x00 };
 
-/// TCP delivers a request in as many pieces as it pleases. Nothing is done with
-/// a piece of one: the request is handled once all of it is there.
 TEST(SocketIpClientServer, RequestInPiecesIsHandledOnceWhole)
 {
     ThingSetReadWriteProperty<float> totalVoltage { 0x300, 0, "totalVoltage", 24.0f };
@@ -479,9 +477,7 @@ TEST(SocketIpClientServer, RequestInPiecesIsHandledOnceWhole)
     close(sock);
 }
 
-/// Of a request that never arrives in full nothing is handled. The client is
-/// told so and the connection is closed, as there is no telling where its next
-/// request would start; the server is there for the next client.
+/// The connection is closed: no telling where the client's next request would start.
 TEST(SocketIpClientServer, RequestNeverFinishedIsRefused)
 {
     ThingSetReadWriteProperty<float> totalVoltage { 0x300, 0, "totalVoltage", 24.0f };

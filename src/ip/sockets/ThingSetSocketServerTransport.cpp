@@ -50,7 +50,6 @@ static bool wouldBlock(int error)
 #endif
 }
 
-/// @brief Milliseconds on a clock that only goes forward.
 static int64_t millisecondsNow()
 {
 #ifdef __ZEPHYR__
@@ -352,11 +351,9 @@ void _ThingSetSocketServerTransport::runHandler()
                     releaseSlot(i);
                 }
                 else {
-                    // TCP delivers a request in as many pieces as it pleases
                     rxLen = receiveRest(clientSocketHandle, rxLen);
                     if (rxLen == 0) {
-                        // there is no telling where the next request of this client
-                        // would start
+                        // no telling where this client's next request would start
                         releaseSlot(i);
                         continue;
                     }
@@ -387,8 +384,7 @@ size_t _ThingSetSocketServerTransport::receiveRest(int sock, size_t length)
 {
     const int64_t deadline = millisecondsNow() + THINGSET_PLUS_PLUS_SOCKET_SERVER_REQUEST_TIMEOUT;
 
-    // What is not a binary request, or not a well-formed one, is handed on as it has
-    // come, as is whatever follows a request that is whole.
+    // anything but a truncated binary request is handed on as it is
     while (binaryRequestExtent(_rxBuf, length) == RequestExtent::partial) {
         if (length == sizeof(_rxBuf)) {
             LOG_WARN("Request on socket %d is longer than the receive buffer of %d bytes; closing", sock,
@@ -407,7 +403,7 @@ size_t _ThingSetSocketServerTransport::receiveRest(int sock, size_t length)
             return 0;
         }
 
-        // in steps, so that the thread is not held up when it is told to stop
+        // in steps, so that the thread notices when it is told to stop
         PollDescriptor client[1];
         client->fd = sock;
         int ret = poll(client, 1, remaining < 10 ? (int)remaining : 10);
@@ -428,7 +424,6 @@ size_t _ThingSetSocketServerTransport::receiveRest(int sock, size_t length)
             return 0;
         }
         if (received == 0) {
-            // the client has gone, and its request with it
             return 0;
         }
         length += received;
@@ -438,8 +433,7 @@ size_t _ThingSetSocketServerTransport::receiveRest(int sock, size_t length)
 
 void _ThingSetSocketServerTransport::refuse(int sock, uint8_t status)
 {
-    // the client may be gone already, or not be reading: it is told if it can be told
-    // at once, and not waited for
+    // best effort: the client may be gone or not reading
     if (send(sock, &status, sizeof(status), 0) != (ssize_t)sizeof(status)) {
         LOG_DEBUG("Could not send status 0x%x to socket %d: %d", status, sock, errno);
     }
