@@ -6,7 +6,7 @@
 
 /*
  * ThingSet over IP: a server on a network interface of the tests' own (see
- * test_network.h). Reports are broadcast over UDP, which a node does not hear itself:
+ * test_network.h). Reports are broadcast over UDP, which a node does not receive itself:
  * what the interface sent is looked at instead.
  */
 #include <zephyr/ztest.h>

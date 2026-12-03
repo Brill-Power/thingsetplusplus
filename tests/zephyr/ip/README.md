@@ -7,7 +7,7 @@ They need no network. The server is on an interface that the tests define
 (`src/test_network.c`), with an address of its own and nothing at the other end. What
 is sent to the interface's own address never leaves the network stack, which is how the
 clients of the tests reach the server; what the server broadcasts is kept by the
-interface for the tests to look at, since a node does not hear its own broadcasts.
+interface for the tests to look at, since a node does not receive its own broadcasts.
 
 ## User mode
 

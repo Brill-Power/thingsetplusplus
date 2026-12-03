@@ -28,8 +28,9 @@
 
 /**
  * Grants a thread access to the threads of the IP transport and to the sockets of a
- * server, and assigns it a resource pool unless it has one. A pool of the application's
- * needs room for eight bytes per client that a server takes at once, and sixteen more.
+ * server, and assigns it a resource pool. A thread that already has a pool keeps it:
+ * that pool then needs room for a poll entry (struct zsock_pollfd, 8 bytes) per client
+ * of the server, plus two.
  *
  * To be called in supervisor mode, after the thread is created and before it first
  * uses the transport: a K_THREAD_DEFINE thread exists once main() runs. The grant ends
