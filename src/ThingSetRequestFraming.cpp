@@ -10,7 +10,6 @@
 
 namespace ThingSet {
 
-/// What became of the attempt to pass over a data item
 enum struct Skip
 {
     done,
@@ -18,26 +17,20 @@ enum struct Skip
     malformed,
 };
 
-/// How deep the lists and maps of a request may be nested. The decoder that is given
-/// the request takes fewer levels than this, so that a request that this is too deep
-/// for is one that the decoder turns down.
+/// Deeper than the decoder goes, so that a request nested too deep gets its error from
+/// the decoder.
 static const size_t MaxDepth = BINARY_DECODER_DEFAULT_MAX_DEPTH + 4;
 
-/// The number of items to come in a list or map of indefinite length: as many as there
-/// are before its break
+/// Item count of a list or map of indefinite length
 static const uint64_t Indefinite = UINT64_MAX;
 
 static const uint8_t Break = 0xff;
 
-/// @brief Passes over one CBOR data item, with all that is nested in it.
-///
-/// It takes nothing but the encoding into account (RFC 8949, section 3), and it does
-/// not call itself, so that the stack it needs does not depend on what a client sends.
-/// @param position Where the item starts. Left at the end of the item if all of it is there.
-/// @param end The end of what has been received.
+/// @brief Passes over one CBOR data item and all that is nested in it. Iterative, so
+/// that stack use does not depend on what a client sends.
 static Skip skipItem(const uint8_t *&position, const uint8_t *end)
 {
-    // the number of items still to come at each level of nesting
+    // items still to come at each level of nesting
     uint64_t pending[MaxDepth];
     size_t depth = 0;
     pending[0] = 1;
@@ -151,7 +144,7 @@ RequestExtent binaryRequestExtent(const uint8_t *request, size_t length)
 
     uint8_t type = *position++;
     if (type == ThingSetBinaryRequestType::forward) {
-        // the identifier of the node that the request is for, and then that request
+        // node ID, then the forwarded request
         switch (skipItem(position, end)) {
             case Skip::done:
                 break;
@@ -166,8 +159,7 @@ RequestExtent binaryRequestExtent(const uint8_t *request, size_t length)
         type = *position++;
     }
 
-    // every request names an endpoint; all but a get have one more item, which is what
-    // to fetch, what to update, the arguments to call with, ...
+    // an endpoint, and for all but a get one more item
     int items;
     switch ((ThingSetBinaryRequestType)type) {
         case ThingSetBinaryRequestType::get:

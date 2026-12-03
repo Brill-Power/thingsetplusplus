@@ -120,33 +120,28 @@ private:
     bool enqueuePendingSocket(int sock);
     /// Handler side - move queued sockets into free slots
     void adoptPendingSockets();
-    /// Handler side - reads what is still to come of a request, of which TCP delivers as
-    /// much at a time as it pleases. Takes the number of bytes that have been read and
-    /// returns the number there are once the request is whole, or zero if it will not
-    /// be: it did not arrive in time, it is too long, or the client has gone.
+    /// Handler side - reads the rest of a request; returns its length, or zero if it is
+    /// not to be handled
     size_t receiveRest(int sock, size_t length);
     /// Handler side - tells a client why its request is not handled
     void refuse(int sock, uint8_t status);
     void releaseSlot(size_t slot);
 
 protected:
-    /// @brief Whether the threads can be started, which is asked before anything is
-    /// done that cannot be undone if they cannot.
+    /// @brief Asked before anything that cannot be undone if the threads cannot start.
     virtual bool canStartThreads()
     {
         return true;
     }
-    /// @return True if the threads were started.
     virtual bool startThreads() = 0;
-    /// @brief Called by the acceptor thread for a socket that it has accepted, before it
-    /// leaves the socket to the handler thread.
+    /// @brief Called by the acceptor thread before it leaves a socket to the handler.
     virtual void shareWithHandler(int)
     {}
     void runAcceptor();
     void runHandler();
 
 #ifdef __ZEPHYR__
-    // in brackets, or it reads as a function of a type called int::...
+    // brackets, or it parses as int::thingset_ip_grant_access
     friend int(::thingset_ip_grant_access)(ThingSet::Ip::Sockets::ThingSetSocketServerTransport &transport,
                                            k_tid_t thread);
 #endif // __ZEPHYR__
