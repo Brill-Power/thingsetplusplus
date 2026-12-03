@@ -1,0 +1,13 @@
+/* The board has no EEPROM: one that is simulated in memory stands in for it. What is
+ * tested is the way to the driver, which is the same for any EEPROM. */
+/ {
+	chosen {
+		thingset,eeprom = &eeprom0;
+	};
+
+	eeprom0: eeprom0 {
+		status = "okay";
+		compatible = "zephyr,sim-eeprom";
+		size = <DT_SIZE_K(4)>;
+	};
+};
