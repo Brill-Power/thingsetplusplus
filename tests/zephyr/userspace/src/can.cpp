@@ -119,6 +119,7 @@ static void *setup(void)
 static void grantAccess(void *)
 {
     zassert_ok(thingset_can_grant_access(canDevice, k_current_get()));
+    grantHandlerAccess(k_current_get());
     k_object_access_grant(&transportThreadRan, k_current_get());
 
     k_sem_reset(&transportThreadRan);

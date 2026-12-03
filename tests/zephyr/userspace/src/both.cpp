@@ -20,6 +20,7 @@
 #include <string>
 #include <thingset++/ThingSetClient.hpp>
 #include <thingset++/ThingSetFunction.hpp>
+#include <thingset++/ThingSetPersistence.hpp>
 #include <thingset++/ThingSetServer.hpp>
 #include <thingset++/can/zephyr/ThingSetZephyrCanClientTransport.hpp>
 #include <thingset++/can/zephyr/ThingSetZephyrCanInterface.hpp>
@@ -88,6 +89,28 @@ ThingSetUserFunction<0x2200, 0x0, "xHandledByChild", int> handledByChild([]() {
 /* A value that takes several CAN frames to send */
 using ForwardedArray = std::array<float, 40>;
 ThingSetReadWriteProperty<ForwardedArray> forwardedArray{ 0x2300, 0, "forwardedArray" };
+
+/*
+ * A save to the EEPROM that is asked for through a request, as an application offers
+ * it: done by whichever thread of ThingSet++ handles the request, on its stack.
+ */
+static const struct device *eepromDevice = DEVICE_DT_GET(DT_CHOSEN(thingset_eeprom));
+
+ThingSetReadWriteProperty<uint32_t, Subset::persisted> savedValue{ 0x2500, 0, "savedValue", 1 };
+
+static std::atomic<k_tid_t> savingThread;
+/* how much of its stack the thread had never used when it had saved */
+static std::atomic<size_t> stackLeftAfterSave;
+
+ThingSetUserFunction<0x2400, 0x0, "xSave", int> save([]() {
+    ThingSetPersistence persistence(eepromDevice);
+    int saved = persistence.save() ? 1 : 0;
+    size_t unused = 0;
+    k_thread_stack_space_get(k_current_get(), &unused);
+    stackLeftAfterSave = unused;
+    savingThread = k_current_get();
+    return saved;
+});
 
 class Gateway : public ThingSetForwarder
 {
@@ -161,6 +184,7 @@ static void grantAccess(void *)
 {
     zassert_ok(thingset_can_grant_access(canDevice, k_current_get()));
     zassert_ok(thingset_ip_grant_access(ipTransport(), k_current_get()));
+    grantHandlerAccess(k_current_get());
 }
 
 /* Tells the server over IP to listen, which starts its threads: once, by the first test
@@ -226,6 +250,17 @@ ZTEST_USER(ZephyrUserspaceTransports, test_can_and_ip_at_once)
     zassert_equal(1, inUserMode, "the server over IP did not handle the request in user mode");
 }
 
+/* The other node, and the gateway's own place on the bus: set up once, by the first test
+ * that needs them */
+static bool nodesAreOnTheBus()
+{
+    static bool bound;
+    if (!bound) {
+        bound = childInterface.bind(CHILD_ADDRESS) && gatewayInterface.bind(GATEWAY_ADDRESS) && childServer.listen();
+    }
+    return bound;
+}
+
 /* Sends a request for the other node to the gateway, over TCP, and waits for the
  * response. Returns its length. */
 static int forward(const uint8_t *request, size_t length, uint8_t *response, size_t size)
@@ -252,12 +287,7 @@ ZTEST_USER(ZephyrUserspaceTransports, test_forward_from_ip_to_can)
 {
     zassert_true(listenOverIp());
 
-    /* the other node, and the gateway's own place on the bus */
-    static bool bound;
-    if (!bound) {
-        bound = childInterface.bind(CHILD_ADDRESS) && gatewayInterface.bind(GATEWAY_ADDRESS) && childServer.listen();
-    }
-    zassert_true(bound, "the nodes could not be set up on the bus");
+    zassert_true(nodesAreOnTheBus(), "the nodes could not be set up on the bus");
 
     static uint8_t response[512];
     const k_tid_t self = k_current_get();
@@ -308,6 +338,63 @@ ZTEST_USER(ZephyrUserspaceTransports, test_forward_from_ip_to_can)
     zassert_true(transport.connect() && transport.write(const_cast<uint8_t *>(unknown), sizeof(unknown)));
     zassert_equal(1, transport.read(response, sizeof(response)));
     zassert_equal(ThingSetStatusCode::notFound, response[0], "status 0x%x", response[0]);
+}
+
+/* A save that is asked for through a request is done by the thread that handles the
+ * request: the handler thread of the server over IP, or the ISO-TP thread for a request
+ * that comes over CAN. Both have the EEPROM because the thread that started them had
+ * it, and both have the stack for it. */
+ZTEST_USER(ZephyrUserspaceTransports, test_save_asked_for_through_a_request)
+{
+    zassert_true(listenOverIp());
+    zassert_true(nodesAreOnTheBus(), "the nodes could not be set up on the bus");
+    const k_tid_t self = k_current_get();
+
+    /* over IP, to the node itself */
+    savedValue = 4;
+    savingThread = nullptr;
+    static std::array<uint8_t, 64> rxBuffer;
+    static std::array<uint8_t, 64> txBuffer;
+    int saved = 0;
+    {
+        ThingSetSocketClientTransport transport(TEST_NETWORK_ADDRESS);
+        ThingSetClient client(transport, rxBuffer, txBuffer);
+        zassert_true(client.connect());
+        zassert_true(client.exec(0x2400, &saved).success());
+    }
+    zassert_equal(1, saved, "the save over IP failed");
+    const k_tid_t ipThread = savingThread;
+    const size_t ipStackLeft = stackLeftAfterSave;
+    zassert_not_null(ipThread);
+    zassert_true(ipThread != self);
+
+    /* over CAN, to the other node, by way of the gateway */
+    savedValue = 5;
+    savingThread = nullptr;
+    static uint8_t response[32];
+    const uint8_t call[] = { (uint8_t)ThingSetBinaryRequestType::exec, 0x19, 0x24, 0x00, 0x80 };
+    int length = forward(call, sizeof(call), response, sizeof(response));
+    zassert_true(length >= 2, "%d", length);
+    zassert_equal(ThingSetStatusCode::changed, response[0], "status 0x%x", response[0]);
+    zassert_equal(1, response[length - 1], "the save over CAN failed");
+    const k_tid_t canThread = savingThread;
+    const size_t canStackLeft = stackLeftAfterSave;
+    zassert_not_null(canThread);
+    zassert_true(canThread != self);
+    zassert_true(canThread != ipThread, "saved by the thread that was to pass the request on");
+
+    printk("stack never used after a save: %u of %u bytes in the socket handler thread, %u of %u in the ISO-TP "
+           "thread\n",
+           (unsigned int)ipStackLeft, (unsigned int)CONFIG_THINGSET_PLUS_PLUS_SOCKET_HANDLER_THREAD_STACK_SIZE,
+           (unsigned int)canStackLeft, (unsigned int)CONFIG_ISOTP_FAST_THREAD_STACK_SIZE);
+    zassert_true(ipStackLeft > 0, "the socket handler thread used all of its stack");
+    zassert_true(canStackLeft > 0, "the ISO-TP thread used all of its stack");
+
+    /* what was saved last is what a load brings back */
+    savedValue = 6;
+    ThingSetPersistence persistence(eepromDevice);
+    zassert_true(persistence.load());
+    zassert_equal(5, savedValue.getValue());
 }
 
 /* The pool has had room for all that was asked of it, with the threads of both
