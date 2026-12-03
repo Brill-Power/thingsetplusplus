@@ -28,12 +28,7 @@ using namespace ThingSet;
 
 static const struct device *canDevice = DEVICE_DT_GET(DT_CHOSEN(zephyr_canbus));
 
-/*
- * The server is on the same controller as the client, which talks to itself; or, with
- * CONFIG_THINGSET_PLUS_PLUS_TEST_TWO_CONTROLLERS, on one of its own that is wired to
- * that of the client (see two_controllers.conf). The tests play other nodes from the
- * controller of the client, unless the client is to hear them.
- */
+/* The server shares the client's controller, or has its own with two_controllers.conf */
 #ifdef CONFIG_THINGSET_PLUS_PLUS_TEST_TWO_CONTROLLERS
 #define TWO_CONTROLLERS 1
 static const struct device *serverCanDevice = DEVICE_DT_GET(DT_CHOSEN(thingset_test_canbus_server));
@@ -43,32 +38,21 @@ static const struct device *serverCanDevice = DEVICE_DT_GET(DT_CHOSEN(zephyr_can
 #endif
 
 /*
- * With CONFIG_USERSPACE the tests, the threads they start and the threads of the
- * transport all run in user mode. That asks three things of this file, none of which
- * does any harm without it:
- *
- * - Its globals and those of ThingSet++ are in a partition that the threads can reach
- *   (see CMakeLists.txt). Its kernel objects must not be: the kernel ignores one that it
- *   finds there. They are defined with the macros that place them elsewhere, or with
- *   __noinit.
- * - A thread has to be given access to the kernel objects that it uses, in supervisor
- *   mode: grantAccess().
- * - A thread cannot reach the stack of another. What a thread of the transport is handed
- *   (a transport, a server, a buffer to send from) cannot be a local variable of the
- *   thread that hands it over: Shared and Local below.
+ * For CONFIG_USERSPACE: globals are in a partition (see CMakeLists.txt), kernel objects
+ * are kept out of it, threads are granted access in supervisor mode (grantAccess), and
+ * nothing handed to a thread of the transport is on a stack (Shared and Local).
  */
 #ifdef CONFIG_USERSPACE
 K_APPMEM_PARTITION_DEFINE(thingset_partition);
 #endif
 
-/// @brief Room for an object among the globals.
+/// @brief Static room for an object.
 template <typename T> struct Shared
 {
     alignas(T) unsigned char storage[sizeof(T)];
 };
 
-/// @brief An object with the lifetime of a local variable, but in room that is not on
-/// the stack. The factory returns the object, which is constructed in place.
+/// @brief An object with the lifetime of a local variable, but not on the stack.
 template <typename T> class Local
 {
     T *_object;
@@ -112,21 +96,15 @@ ThingSetReadWriteProperty<uint32_t, Subset::persisted> identifier { 0x20, 0, "id
 
 ThingSetUserFunction<0x1000, 0x0, "xAddNumber", int, int, int> doSomething([](auto x, auto y) { return x + y; });
 
-/* Reports the mode of the thread that handles the request */
 ThingSetUserFunction<0x1100, 0x0, "xIsUserContext", int> isUserContext([]() { return k_is_user_context() ? 1 : 0; });
 
-/* With CONFIG_USERSPACE, nothing that the tests or the transport run is in supervisor mode */
 #define EXPECT_USER_MODE IS_ENABLED(CONFIG_USERSPACE)
 
-/* Big enough that a message carrying it does not fit in a single ISO-TP frame, nor
- * in a single flow-control block (8 consecutive frames of at most 63 bytes): 150
- * floats encode to 750 bytes, i.e. a first frame and 12 consecutive frames. */
+/* 750 bytes encoded: more than one ISO-TP flow-control block (8 frames of at most 63 bytes) */
 using LargeArray = std::array<float, 150>;
 ThingSetReadWriteProperty<LargeArray> largeArray { 0x400, 0, "largeArray" };
 
-/* Not as big: a report that carries it is of fewer frames than a subscription can keep
- * waiting (CONFIG_THINGSET_PLUS_PLUS_CAN_SUBSCRIPTION_QUEUE_DEPTH), where one that
- * carries the large array is of more. */
+/* A report of it fits in the queue of a subscription; one of the large array does not */
 using MediumArray = std::array<float, 100>;
 ThingSetReadWriteProperty<MediumArray> mediumArray { 0x401, 0, "mediumArray" };
 
@@ -142,16 +120,14 @@ K_THREAD_STACK_DEFINE(serverStack, TEST_THREAD_STACK_SIZE);
 static __noinit k_thread clientThread;
 K_THREAD_STACK_DEFINE(clientStack, TEST_THREAD_STACK_SIZE);
 
-/* Reports and control messages are received on the same bus that they are
- * sent on. The subscriptions are made once, in the setup of the ZephyrReports suite:
- * their listener threads run for as long as the transports exist. */
+/* Subscribed once, in the setup of ZephyrReports: the listener threads run for as long as
+ * the transports exist */
 ThingSetZephyrCanSubscriptionTransport reportSubscription(clientInterface);
 ThingSetZephyrCanControlSubscriptionTransport controlSubscription(clientInterface);
 
 K_SEM_DEFINE(reportArrived, 0, 1);
 K_SEM_DEFINE(controlArrived, 0, 1);
 #if TWO_CONTROLLERS
-/* for the tests of what arrives while the transport is held off */
 K_SEM_DEFINE(burstRequested, 0, 1);
 K_SEM_DEFINE(burstCompleted, 0, 1);
 CAN_MSGQ_DEFINE(peerFrames, 8);
@@ -427,11 +403,9 @@ ZCLIENT_SERVER_TEST(test_multi_frame_request_to_absent_node,
     zassert_equal(5, value);
 )
 
-/* The tests of a bus on which nobody acknowledges anything need a real CAN controller
- * that can be taken out of loopback mode, with nothing else connected to it. */
+/* A bus without acknowledgement needs a real controller, with nothing else connected */
 #define HAS_REAL_CONTROLLER (!DT_NODE_HAS_COMPAT(DT_CHOSEN(zephyr_canbus), zephyr_can_loopback))
 
-/* Puts the controllers on the bus: by itself and talking to itself, or with the other */
 static void startBus()
 {
     can_mode_t mode = TWO_CONTROLLERS ? CAN_MODE_FD : (CAN_MODE_LOOPBACK | CAN_MODE_FD);
@@ -445,8 +419,7 @@ static void startBus()
 }
 
 #if HAS_REAL_CONTROLLER
-/* Leaves a controller with nobody to acknowledge what it sends: a frame is retransmitted
- * for ever. By itself, it stops talking to itself; with another, the other is stopped. */
+/* With nobody to acknowledge, a frame is retransmitted for ever */
 static void leaveUnacknowledged(const struct device *sender)
 {
     if (TWO_CONTROLLERS) {
@@ -461,18 +434,15 @@ static void leaveUnacknowledged(const struct device *sender)
 
 static void restoreBus()
 {
-    /* stopping fails the frame that is stuck; those waiting behind it then fail at
-     * once, which they are given the time to do before the controller is restarted */
+    /* stopping fails the stuck frame and those behind it, which are given time to fail */
     (void)can_stop(canDevice);
     (void)can_stop(serverCanDevice);
     k_sleep(K_MSEC(100));
     startBus();
 }
 
-/* Requests on a bus where nothing is acknowledged must fail rather than hang, and must
- * not cost anything for good: once the bus is back, an exchange works again. The
- * multi-frame requests time out waiting for flow control while their first frame is
- * still waiting to go out; there are more of them than there are send contexts. */
+/* Requests must fail rather than hang, and cost nothing for good: more of them than there
+ * are send contexts */
 ZCLIENT_SERVER_TEST(test_requests_without_acknowledgement,
     leaveUnacknowledged(canDevice);
 
@@ -508,8 +478,7 @@ ZTEST_USER(ZephyrClientServer, test_requests_without_acknowledgement)
 }
 #endif
 
-/* Address claim. The tests play another node with raw frames; its EUI has to differ
- * from ours, or its claims are taken for our own and ignored. */
+/* Another node, played with raw frames. Its EUI differs, or its claims would be ignored. */
 static const uint8_t otherEui[8] = { 0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02, 0x03, 0x04 };
 
 static void sendRawOn(const struct device *device, const Can::CanID &id, const uint8_t *data, uint8_t length)
@@ -616,8 +585,7 @@ static void bindLatecomer()
         nullptr, nullptr, nullptr, 2, K_USER | K_INHERIT_PERMS, K_NO_WAIT);
 
     {
-        /* the claims it hears are handed to it by the receiver thread; it hears those of
-         * the other node, which are sent from the controller of the client */
+        /* on the server's controller, to hear the other node, which sends from the client's */
         static Shared<ThingSetZephyrCanInterface> room;
         Local<ThingSetZephyrCanInterface> latecomer(room, [] { return ThingSetZephyrCanInterface(serverCanDevice); });
         if (latecomer->bind(0x30)) {
@@ -667,9 +635,7 @@ ZTEST_USER(ZephyrClientServer, test_subscription_lifecycle)
     totalVoltage = 24.0f;
 }
 
-/* A subscription keeps a decoder, from the heap, for each node that it hears from. One
- * that is given up has to give them back: enough rounds for the heap to run out if it
- * does not (where the heap has a size: see CONFIG_COMMON_LIBC_MALLOC_ARENA_SIZE). */
+/* Enough rounds for the heap to run out if decoders are not given back */
 ZTEST_USER(ZephyrClientServer, test_subscriptions_give_memory_back)
 {
     auto server = ThingSetServerBuilder::build(canServerTransport);
@@ -686,8 +652,7 @@ ZTEST_USER(ZephyrClientServer, test_subscriptions_give_memory_back)
     }
 }
 
-/* What a subscription is doing with a report when it is given up, it finishes: its
- * thread is not cut short, which would leave whatever the callback holds held. */
+/* A subscription that is given up finishes the report it is handling */
 static std::atomic<bool> slowCallbackStarted;
 static std::atomic<bool> slowCallbackFinished;
 
@@ -814,9 +779,7 @@ ZTEST_USER(ZephyrClientServer, test_connect_fails_when_filters_exhausted)
     zassert_true(transport->connect(), "connect() must succeed again once filters are free");
 }
 
-/* An interface cannot claim an address without the filters through which it hears the
- * claims of other nodes. With none to be had, bind() is to fail at once, having sent
- * nothing and kept nothing, so that it can be called again when there are. */
+/* Without filters to hear the claims of other nodes, bind() fails at once and keeps nothing */
 ZTEST_USER(ZephyrClientServer, test_bind_fails_when_filters_exhausted)
 {
     struct can_filter filter = {
@@ -852,7 +815,7 @@ ZTEST_USER(ZephyrClientServer, test_bind_fails_when_filters_exhausted)
         filterIds[count++] = kept;
     }
 
-    /* the filters are given back before anything is asserted: a test that fails ends there */
+    /* before the assertions: a failing test ends there */
     for (int i = 0; i < count; i++) {
         can_remove_rx_filter(canDevice, filterIds[i]);
     }
@@ -866,8 +829,7 @@ ZTEST_USER(ZephyrClientServer, test_bind_fails_when_filters_exhausted)
     zassert_equal(0x40, interface->getNodeAddress());
 }
 
-/* Gives a thread access to the kernel objects that the tests and the transport use.
- * Runs in supervisor mode. */
+/* Runs in supervisor mode */
 static void grantAccess(k_tid_t thread)
 {
     const void *const objects[] = {
@@ -940,12 +902,8 @@ static void bindInterfaces()
 }
 
 #ifdef CONFIG_THINGSET_PLUS_PLUS_TEST_LOAD
-/*
- * What matters more than communication in an application: a thread of the highest
- * priority, in supervisor mode, that takes the processor for 3 ms in every 10 ms and
- * does not let go of it meanwhile. It runs from the first setup for as long as there
- * are tests. See load.conf.
- */
+/* A supervisor thread of the highest priority that holds the processor for 3 ms in every
+ * 10 ms. See load.conf. */
 #define LOAD_PERIOD_US 10000
 #define LOAD_BUSY_US   3000
 
@@ -968,8 +926,7 @@ static void startLoad()
     k_thread_name_set(&loadThread, "load");
 }
 
-/* Sanity check of the conditions rather than of the transport: without it, a
- * configuration in which the load does not run would pass every other test. */
+/* Checks the conditions, not the transport: without the load, every other test still passes */
 ZTEST_USER(ZephyrClientServer, test_load_takes_the_processor)
 {
     BUILD_ASSERT(CONFIG_NUM_COOP_PRIORITIES == 0, "no thread is to be cooperative");
@@ -980,8 +937,7 @@ ZTEST_USER(ZephyrClientServer, test_load_takes_the_processor)
                  "the threads of the transport are to be below the load");
     zassert_true(k_thread_priority_get(k_current_get()) > 0, "the tests are to be below the load");
 
-    /* This thread does not give the processor up for 100 ms. The load has to have taken
-     * it all the same, and for long enough to be noticed. */
+    /* this thread does not yield for 100 ms: the load has to pre-empt it */
     uint32_t periodsBefore = loadPeriods;
     int64_t start = k_uptime_get();
     int heldUp = 0;
@@ -1051,10 +1007,8 @@ ZTEST_USER(ZephyrReports, test_report_fails_without_acknowledgement)
 #endif
 }
 
-/* A subscription keeps a decoder, from the heap, for each node that it hears from. If
- * there is no memory for another, the node is not heard, and that is all: nothing ends,
- * and the node is heard once there is memory again. The heap can only be used up where
- * it has a size of its own, which it has with user mode. */
+/* Without memory for another decoder, a node goes unheard until there is. Needs a heap of a
+ * fixed size, as with user mode. */
 #if defined(CONFIG_COMMON_LIBC_MALLOC_ARENA_SIZE) && CONFIG_COMMON_LIBC_MALLOC_ARENA_SIZE > 0
 #define HEAP_CAN_BE_USED_UP 1
 static void *heapBlocks[CONFIG_COMMON_LIBC_MALLOC_ARENA_SIZE / 16];
@@ -1104,17 +1058,14 @@ ZTEST_USER(ZephyrReports, test_report_from_node_there_is_no_memory_for)
 }
 
 /*
- * What arrives while the threads of the transport cannot run: something of a higher
- * priority has the processor, and the node that sends does not wait for it. It takes a
- * second controller to send what the first cannot keep up with: a thread of the
- * highest priority sends the frames it is given from one controller, and does not let
- * go of the processor until the last of them has gone.
+ * What arrives while the transport's threads cannot run. A thread of the highest priority
+ * sends from the second controller without letting go of the processor.
  */
 #if TWO_CONTROLLERS
 static can_frame burstFrames[24];
 static size_t burstLength;
 static const struct device *burstDevice;
-/* what the sender leaves between two frames, if the receiver asks for it */
+/* gap between two frames, if the receiver asks for one */
 static unsigned int burstGapMicroseconds;
 static volatile unsigned int burstPeerFramesMeanwhile;
 static volatile bool burstFramePending;
@@ -1123,7 +1074,7 @@ static volatile int burstResult;
 static volatile unsigned int burstReportsDeliveredMeanwhile;
 static volatile unsigned int burstMicroseconds;
 
-/* Keeps the frames of what is published, as coming from another node */
+/* Records the frames of what is published */
 class RecordingServerTransport : public ThingSetZephyrCanServerTransport
 {
 public:
@@ -1150,7 +1101,7 @@ static std::array<uint8_t, 64> recordingRxBuffer;
 static std::array<uint8_t, 1024> recordingTxBuffer;
 static RecordingServerTransport recordingTransport(serverInterface, recordingRxBuffer, recordingTxBuffer);
 
-/* In supervisor mode, at the highest priority; started by the setup of the suite */
+/* Supervisor mode, highest priority */
 static __noinit k_thread burstThread;
 K_THREAD_STACK_DEFINE(burstStack, 1024);
 
@@ -1170,7 +1121,7 @@ static void sendBursts(void *, void *, void *)
                     burstFramePending = false;
                 },
                 nullptr);
-            /* not a wait that lets another thread run; 20 ms is far longer than a frame takes */
+            /* busy wait: no other thread is to run */
             for (int waited = 0; result == 0 && burstFramePending; waited += 20) {
                 if (waited > 20000) {
                     result = -ETIMEDOUT;
@@ -1204,15 +1155,12 @@ static void startBurstThread()
 }
 
 /*
- * Reports. The frames wait in the queue of the subscription, which has room for
- * CONFIG_THINGSET_PLUS_PLUS_CAN_SUBSCRIPTION_QUEUE_DEPTH of them: a report of no more
- * frames than that is received once the thread runs again, and one of more is lost, at
- * no cost to those that follow. The reports are encoded as a server encodes them, the
- * frames kept and not sent, and then sent from the controller of the server.
+ * Reports. The queue of the subscription holds
+ * CONFIG_THINGSET_PLUS_PLUS_CAN_SUBSCRIPTION_QUEUE_DEPTH frames: a longer report is lost,
+ * at no cost to those that follow.
  */
 
-/* Sends what has been recorded while the subscription cannot run, and says how many
- * frames that was */
+/* Returns the number of frames sent */
 static size_t sendWhileSubscriptionIsHeldOff()
 {
     burstDevice = serverCanDevice;
@@ -1266,7 +1214,7 @@ ZTEST_USER(ZephyrReports, test_reports_that_arrive_while_subscription_is_held_of
         }
     }
 
-    /* one that it has no room for: lost, and nothing is made of what did get through */
+    /* one that it has no room for: lost */
     burstLength = 0;
     zassert_true(recorder.publish(largeArray, mediumArray));
     zassert_true(burstLength > room, "a report of %d frames does not test this", (int)burstLength);
@@ -1289,14 +1237,9 @@ ZTEST_USER(ZephyrReports, test_reports_that_arrive_while_subscription_is_held_of
 }
 
 /*
- * Requests. A request of more than one frame is sent in blocks, of as many frames as
- * the receiver says it will take, with the receiver's leave before each (ISO-TP flow
- * control). A block that arrives while the ISO-TP thread cannot run waits in the queue
- * of the binding, which has room for CONFIG_ISOTP_FAST_RX_QUEUE_DEPTH frames: more
- * than a block, so nothing is lost.
- *
- * The node that sends is played here, frame by frame, from the controller of the
- * client: an update of the large array, as a client encodes it.
+ * Requests. A flow-control block that arrives while the ISO-TP thread cannot run waits in
+ * the queue of the binding (CONFIG_ISOTP_FAST_RX_QUEUE_DEPTH), which is longer than a
+ * block. The sending node is played frame by frame.
  */
 static can_frame isotpFrame(const Can::CanID &id, const uint8_t *bytes, size_t count)
 {
@@ -1304,7 +1247,7 @@ static can_frame isotpFrame(const Can::CanID &id, const uint8_t *bytes, size_t c
     frame.id = id;
     frame.flags = CAN_FRAME_IDE | CAN_FRAME_FDF;
     frame.dlc = can_bytes_to_dlc(count);
-    /* a frame is of certain lengths only: the rest is padding */
+    /* padding up to a valid frame length */
     memset(frame.data, 0xCC, can_dlc_to_bytes(frame.dlc));
     memcpy(frame.data, bytes, count);
     return frame;
@@ -1339,7 +1282,7 @@ static void requestWhileIsotpIsHeldOff()
         length += sizeof(bits);
     }
 
-    /* what the server sends to this node: its leave to send, and the response */
+    /* flow control and the response */
     k_msgq_purge(&peerFrames);
     const can_filter filter = { .id = fromServer, .mask = CAN_EXT_ID_MASK, .flags = CAN_FILTER_IDE };
     int filterId = can_add_rx_filter_msgq(canDevice, &peerFrames, &filter);
@@ -1356,7 +1299,7 @@ static void requestWhileIsotpIsHeldOff()
     const char *failure = sendResult == 0 ? nullptr : "the first frame was not sent";
 
     while (failure == nullptr && sent < length) {
-        /* leave to send: so many frames, so far apart */
+        /* flow control: block size and separation time */
         if (k_msgq_get(&peerFrames, &frame, K_MSEC(500)) != 0 || (frame.data[0] & 0xF0) != 0x30) {
             failure = "no leave to send the next block";
             break;
@@ -1395,8 +1338,7 @@ static void requestWhileIsotpIsHeldOff()
     /* the response, in a single frame */
     int responded = failure == nullptr ? k_msgq_get(&peerFrames, &frame, K_SECONDS(1)) : -1;
     can_remove_rx_filter(canDevice, filterId);
-    /* The response is here before the server has been told that it went out. Let it be
-     * told: a server that is taken down in the middle of sending says so in the log. */
+    /* let the server learn that the response went out, or it logs an error when taken down */
     k_sleep(K_MSEC(50));
 
     zassert_is_null(failure, "%s", failure);
@@ -1424,10 +1366,8 @@ ZTEST_USER(ZephyrClientServer, test_request_that_arrives_while_isotp_is_held_off
 }
 #endif // TWO_CONTROLLERS
 
-/* Each subscription holds a hardware RX filter for good, and a controller may have as
- * few as eight (STM32H7 FDCAN, extended IDs), which the interfaces, the server and the
- * client tests above already need. Hence a suite of their own: suites run in
- * alphabetical order, so this one subscribes after the client transports have gone. */
+/* A suite of its own, run after the client tests by alphabetical order: a subscription holds
+ * a hardware filter for good, and a controller may have as few as eight. */
 static void subscribe()
 {
     zassert_true(reportSubscription.subscribe([](auto &sender, auto &decoder) { receive(report, sender, decoder); }));

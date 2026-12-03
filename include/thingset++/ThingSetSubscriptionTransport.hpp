@@ -18,14 +18,8 @@
 
 namespace ThingSet {
 
-/// @brief The decoders of a subscription: one for each sender that it has heard from.
-///
-/// They come from the heap, as and when a sender is first heard, and the heap may have
-/// nothing left to give. A container of the standard library ends the program when that
-/// happens. This one says so instead, and the sender goes unheard until there is memory
-/// for it.
-/// @tparam Key Tells the senders apart.
-/// @tparam Decoder The type of the decoders.
+/// @brief Decoders of a subscription, one per sender. Unlike a standard container, it
+/// reports a failed allocation instead of ending the program.
 template <typename Key, typename Decoder>
 class SenderDecoders
 {
@@ -55,8 +49,7 @@ public:
         }
     }
 
-    /// @brief Gets the decoder of a sender.
-    /// @return The decoder, or null if the sender has none.
+    /// @return The decoder of a sender, or null if it has none.
     Decoder *find(const Key &key)
     {
         for (Entry *entry = _first; entry != nullptr; entry = entry->next) {
@@ -67,8 +60,7 @@ public:
         return nullptr;
     }
 
-    /// @brief Gives a sender a decoder in its initial state, in place of the one that it
-    /// had, if any.
+    /// @brief Replaces the decoder of a sender with a new one.
     /// @return The decoder, or null if there is no memory for one.
     Decoder *renew(const Key &key)
     {
@@ -77,7 +69,7 @@ public:
             *decoder = Decoder();
             return decoder;
         }
-        /* not operator new, which does not return if there is no memory */
+        /* operator new does not return when out of memory */
         void *memory = malloc(sizeof(Entry));
         if (memory == nullptr) {
             return nullptr;
@@ -118,7 +110,6 @@ protected:
             Decoder *decoder = nullptr;
             MessageType messageType = getMessageType(frame);
             if (messageType == MessageType::first || messageType == MessageType::single) {
-                // new report, so start with a new decoder
                 decoder = decodersBySender.renew(key);
                 if (decoder == nullptr) {
                     LOG_ERROR("No memory to decode the reports of another sender");
@@ -132,8 +123,7 @@ protected:
             return true;
         }
 
-        /// @brief As above, with the decoders in a container of the standard library,
-        /// which ends the program if there is no memory for another.
+        /// @brief As above, but out of memory ends the program.
         template <typename Decoder, typename Message, typename Key = Identifier, StreamingMessageType MessageType = Decoder::message_type>
         static bool handle(Message &frame, const Identifier &identifier, const Key &key, std::map<Key, Decoder> &decodersBySender, std::function<void(const Identifier &, ThingSetBinaryDecoder &)>& callback)
         {
