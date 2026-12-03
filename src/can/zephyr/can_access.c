@@ -49,27 +49,23 @@ int thingset_can_grant_access(const struct device *can_dev, k_tid_t thread)
 
     k_object_access_grant(can_dev, thread);
 
-    /* CAN sender */
     k_object_access_grant(&can_sender_thread, thread);
     k_object_access_grant(can_sender_stack, thread);
     k_object_access_grant(&can_sender_start_lock, thread);
     k_object_access_grant(&can_sender_queue, thread);
     GRANT_EACH(can_sender_waiter_sems, thread);
 
-    /* CAN receiver */
     k_object_access_grant(&can_receiver_thread, thread);
     k_object_access_grant(can_receiver_stack, thread);
     k_object_access_grant(&can_receiver_lock, thread);
     GRANT_EACH(can_receiver_msgqs, thread);
 
-    /* CAN listeners (subscriptions) */
     GRANT_EACH(can_listener_threads, thread);
     for (size_t i = 0; i < ARRAY_SIZE(can_listener_threads); i++) {
         k_object_access_grant(can_listener_stacks[i], thread);
     }
     GRANT_EACH(can_listener_msgqs, thread);
 
-    /* ISO-TP */
     k_object_access_grant(&isotp_fast_thread, thread);
     k_object_access_grant(isotp_fast_thread_stack, thread);
     k_object_access_grant(&isotp_fast_ctx_lock, thread);
@@ -84,7 +80,6 @@ int thingset_can_grant_access(const struct device *can_dev, k_tid_t thread)
     GRANT_EACH(isotp_fast_await_sems, thread);
 #endif
 
-    /* ThingSet over CAN */
     k_object_access_grant(&thingset_can_bind_lock, thread);
     GRANT_EACH(thingset_can_response_sems, thread);
 

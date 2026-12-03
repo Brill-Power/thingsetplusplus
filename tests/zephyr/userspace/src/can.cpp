@@ -4,12 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/*
- * The CAN transport used by a thread in user mode: the access that
- * thingset_can_grant_access() gives, and the threads that the transport starts.
- *
- * The frames go no further than the controller, which is in loopback mode.
- */
+/* The CAN transport from user mode: what thingset_can_grant_access() gives, and the threads
+ * that the transport starts. The controller is in loopback mode. */
 #include "partition.hpp"
 #include <canbus/can_listener.h>
 #include <canbus/can_receiver.h>
@@ -28,12 +24,11 @@ static const struct device *canDevice = DEVICE_DT_GET(DT_CHOSEN(zephyr_canbus));
 
 #define TEST_FRAME_ID 0x1234567
 
-/* Given by whichever thread of the transport a test is waiting for. A kernel object of
- * the test's own: K_SEM_DEFINE places it outside the partition, and the test threads are
- * granted access to it. */
+/* Given by the transport thread that a test waits for. K_SEM_DEFINE keeps it out of the
+ * partition. */
 K_SEM_DEFINE(transportThreadRan, 0, 1);
 
-/* What that thread found; in the partition, like every other global of this file */
+/* what that thread found */
 static volatile bool ranInUserMode;
 static volatile uint32_t receivedId;
 static volatile int sendResult;
@@ -88,8 +83,7 @@ static void listen(int id, void *)
     }
 }
 
-/* A context keeps the address of its options, and the ISO-TP thread reads them: they
- * have to be where that thread can, which the stack of the test's thread is not. */
+/* Static: the ISO-TP thread reads the options, and cannot reach the stack of the test */
 static const isotp_fast_opts isotpOptions = {
     .bs = 0,
     .stmin = 0,
@@ -123,8 +117,7 @@ static void *setup(void)
     return nullptr;
 }
 
-/* Runs before each test, in the thread of the test, which is still in supervisor mode:
- * what the start-up code of an application does for its ThingSet thread. */
+/* Runs in the test's thread, before it leaves supervisor mode */
 static void grantAccess(void *)
 {
     zassert_ok(thingset_can_grant_access(canDevice, k_current_get()));
@@ -136,14 +129,10 @@ static void grantAccess(void *)
     sendResult = -1;
 }
 
-/*
- * A thread that the kernel has yet to set up cannot be given anything that lasts: the
- * kernel would overwrite it when it does set the thread up. The call is to say so.
- * This is what an application gets that makes the call too early, for instance from an
- * initialisation function for a thread defined with K_THREAD_DEFINE.
- */
+/* A grant made before the kernel has set a thread up would be overwritten, so the call
+ * refuses: as for a K_THREAD_DEFINE thread from an initialisation function. */
 
-/* a kernel object, hence not among the globals that go into the partition; never started */
+/* never created */
 static __noinit struct k_thread threadNotCreated;
 
 ZTEST(ZephyrUserspaceCanPriority, test_refused_for_thread_that_does_not_exist)
@@ -151,19 +140,14 @@ ZTEST(ZephyrUserspaceCanPriority, test_refused_for_thread_that_does_not_exist)
     zassert_equal(-ESRCH, thingset_can_grant_access(canDevice, &threadNotCreated));
 }
 
-/*
- * A user thread cannot start a thread of a higher priority than its own: the kernel
- * ends it for trying. The transport is to refuse instead.
- *
- * This suite runs before the one below, the suites being run in the order of their
- * names, and it has to: a thread of the transport that is running is not started again,
- * so nothing would be refused.
- */
+/* The kernel ends a user thread that starts a thread of higher priority: the transport
+ * refuses instead. Has to run before the suite below (suites run in name order): a thread
+ * that is running is not started again. */
 ZTEST_USER(ZephyrUserspaceCanPriority, test_refused_to_thread_of_lower_priority)
 {
     zassert_true(k_is_user_context());
 
-    /* below every thread of the transport; a user thread may lower its own priority */
+    /* below every thread of the transport */
     k_thread_priority_set(k_current_get(), K_LOWEST_APPLICATION_THREAD_PRIO);
 
     can_frame frame = testFrame();
@@ -190,10 +174,7 @@ ZTEST_USER(ZephyrUserspaceCanPriority, test_refused_to_thread_of_lower_priority)
 
 ZTEST_SUITE(ZephyrUserspaceCanPriority, NULL, setup, grantAccess, NULL, NULL);
 
-/*
- * The threads of the transport, started by a user thread that has been granted access:
- * they do their work, and they are user threads themselves.
- */
+/* The threads of the transport, started by a granted user thread, are user threads */
 ZTEST_USER(ZephyrUserspaceCanThreads, test_sender_thread)
 {
     zassert_true(k_is_user_context());
@@ -204,7 +185,6 @@ ZTEST_USER(ZephyrUserspaceCanThreads, test_sender_thread)
     zassert_ok(sendResult);
     zassert_true(ranInUserMode, "sender thread is not a user thread");
 
-    /* the form that waits for the frame */
     zassert_ok(can_sender_send(canDevice, &frame, K_SECONDS(1)));
 }
 
@@ -225,7 +205,7 @@ ZTEST_USER(ZephyrUserspaceCanThreads, test_receiver_thread)
     can_receiver_remove_filter(id);
 }
 
-/* A message from one node to another, both of them this one */
+/* from this node to itself */
 ZTEST_USER(ZephyrUserspaceCanThreads, test_isotp_thread)
 {
     zassert_true(k_is_user_context());
@@ -252,8 +232,7 @@ ZTEST_USER(ZephyrUserspaceCanThreads, test_isotp_thread)
     zassert_ok(isotp_fast_unbind(&node2));
 }
 
-/* A listener's thread ends when the listener is stopped, and is started again for the
- * next one: more rounds than there are listeners to be had at once. */
+/* More rounds than there are listeners at once */
 ZTEST_USER(ZephyrUserspaceCanThreads, test_listener_threads)
 {
     zassert_true(k_is_user_context());

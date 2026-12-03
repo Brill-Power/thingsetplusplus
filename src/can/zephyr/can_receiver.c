@@ -14,10 +14,7 @@
 
 LOG_MODULE_REGISTER(can_receiver, CONFIG_THINGSET_PLUS_PLUS_LOG_LEVEL);
 
-/*
- * A filter. The driver puts the frames that pass it in the queue of the same index in
- * can_receiver_msgqs.
- */
+/* Its queue is that of the same index in can_receiver_msgqs */
 struct can_receiver_slot
 {
     atomic_t in_use;

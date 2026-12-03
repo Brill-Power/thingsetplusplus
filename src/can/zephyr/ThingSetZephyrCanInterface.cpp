@@ -86,9 +86,8 @@ void ThingSetZephyrCanInterface::onAddressDiscoverReceived(const can_frame *, vo
     self->claimAddress(self->_nodeAddress);
 }
 
-/* Waits for another node to be heard claiming the address. There is no kernel object
- * to wait on (an interface cannot have one of its own; see can_kernel_objects.c), hence
- * the looking again every so often. */
+/* Polls: an interface cannot have a kernel object of its own to wait on (see
+ * can_kernel_objects.c). */
 bool ThingSetZephyrCanInterface::waitForAddressInUse(k_timeout_t timeout)
 {
     const int64_t end = k_uptime_ticks() + timeout.ticks;
@@ -156,7 +155,6 @@ struct MutexGuard
 
 bool ThingSetZephyrCanInterface::bind(uint8_t nodeAddress)
 {
-    /* one interface binds at a time */
     MutexGuard guard(thingset_can_bind_lock);
 
     if (_nodeAddress == CanID::broadcastAddress) {

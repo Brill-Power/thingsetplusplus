@@ -35,36 +35,28 @@ static inline bool isotp_fast_addr_equal(struct isotp_fast_addr *left,
 #endif
 }
 
-/*
- * The contexts of the transfers in progress. Fixed arrays, so that the ISO-TP thread
- * can go through them to find those whose state machine is due to run.
- */
+/* Fixed arrays, so that the ISO-TP thread can go through the transfers in progress */
 static struct isotp_fast_send_ctx send_ctxs[CONFIG_ISOTP_FAST_TX_BUF_COUNT];
 static struct isotp_fast_recv_ctx recv_ctxs[CONFIG_ISOTP_FAST_RX_BUF_COUNT];
 
 #ifdef ISOTP_FAST_RECEIVE_QUEUE
-/* The queue of the pieces of the message that a context is receiving */
 static struct k_msgq *recv_queue(const struct isotp_fast_recv_ctx *rctx)
 {
     return &isotp_fast_recv_msgqs[rctx - recv_ctxs];
 }
 #endif
 
-/*
- * Timeouts. A deadline is kept in ticks of uptime, modulo 2^32, which is enough for
- * the ISO-TP timeouts of at most a second or so and can be read and written in one
- * go on a 32-bit CPU.
- */
+/* Deadlines are in ticks of uptime modulo 2^32: enough for ISO-TP timeouts, and read and
+ * written in one go on a 32-bit CPU. */
 static uint32_t timer_now(void)
 {
     return (uint32_t)k_uptime_ticks();
 }
 
-/* Starts, or restarts, a timeout. To be called from the ISO-TP thread only. */
+/* ISO-TP thread only */
 static void timer_start(struct isotp_fast_timer *timer, k_timeout_t timeout)
 {
-    /* Expires on the tick that is this many ticks on from the current one, as a
-     * kernel timer does: up to a tick less than the time asked for. */
+    /* as a kernel timer: up to a tick less than asked for */
     timer->deadline = timer_now() + (uint32_t)timeout.ticks;
     atomic_set(&timer->active, 1);
 }
@@ -117,8 +109,7 @@ static void set_recv_work_pending(struct isotp_fast_recv_ctx *rctx)
     k_sem_give(&isotp_fast_work_sem);
 }
 
-/* Withdraws such a request. Returns once the state machine is neither due to run nor
- * running, unless the caller is itself the state machine. */
+/* Returns once the state machine is neither due to run nor running, unless called from it */
 static void cancel_send_work(struct isotp_fast_send_ctx *sctx)
 {
     k_mutex_lock(&isotp_fast_work_lock, K_FOREVER);
@@ -134,10 +125,8 @@ static void cancel_recv_work(struct isotp_fast_recv_ctx *rctx)
 }
 
 #ifdef CONFIG_ISOTP_FAST_BLOCKING_RECEIVE
-/* The contexts of the callers of isotp_fast_recv() that are waiting for a message */
 static struct isotp_fast_recv_await_ctx await_ctxs[CONFIG_ISOTP_FAST_RX_BUF_COUNT];
 
-/* The semaphore on which the caller waits for a message to start */
 static struct k_sem *await_sem(const struct isotp_fast_recv_await_ctx *actx)
 {
     return &isotp_fast_await_sems[actx - await_ctxs];
@@ -306,8 +295,7 @@ static inline void free_send_ctx(struct isotp_fast_send_ctx *sctx)
     k_mutex_lock(&isotp_fast_ctx_lock, K_FOREVER);
     sys_slist_find_and_remove(&sctx->ctx->isotp_send_ctx_list, &sctx->node);
     k_mutex_unlock(&isotp_fast_ctx_lock);
-    /* The sender thread may yet report on a frame of this transfer. The context is
-     * only up for reuse once it has: whichever of the two comes last releases it. */
+    /* The sender thread may yet report on a frame: whichever comes last releases the context */
     atomic_set(&sctx->retired, 1);
     if (atomic_get(&sctx->pending_cb) == 0 && atomic_cas(&sctx->retired, 1, 0)) {
         release_send_ctx(sctx);
@@ -324,8 +312,7 @@ static inline void free_recv_ctx(struct isotp_fast_recv_ctx *rctx)
     sys_slist_find_and_remove(&rctx->ctx->isotp_recv_ctx_list, &rctx->node);
     k_mutex_unlock(&isotp_fast_ctx_lock);
 #ifdef ISOTP_FAST_RECEIVE_QUEUE
-    /* the buffers that were read are their reader's; those in the queue still, and the
-     * one being filled, are freed here */
+    /* buffers that were read belong to their reader */
     drain_recv_queue(rctx);
     frag_free(rctx->frag);
     k_msgq_purge(recv_queue(rctx));
@@ -623,9 +610,7 @@ static void notify_waiting_receiver(struct isotp_fast_recv_ctx *rctx)
             awaiter->rctx = rctx;
             rctx->pending = true;
             if (rctx->error) {
-                /* What had arrived and has not been read is of no use any more. Purging
-                 * the queue also wakes a receiver that is waiting for more, so that it
-                 * sees the error. */
+                /* purging also wakes a receiver waiting for more, so that it sees the error */
                 drain_recv_queue(rctx);
                 k_msgq_purge(recv_queue(rctx));
             }
@@ -996,19 +981,15 @@ static void send_can_rx(struct isotp_fast_send_ctx *sctx, struct can_frame *fram
     set_send_work_pending(sctx);
 }
 
-/*
- * Place received frames into a queue that is bound to a context and service them
- * from a thread. 
- */
+/* A queue of received frames, bound to a context and serviced by the ISO-TP thread */
 struct isotp_fast_rx_queue
 {
-    /* The context that the queue is bound to; NULL if the queue is free */
+    /* NULL if the queue is free */
     struct isotp_fast_ctx *ctx;
 };
 
 static struct isotp_fast_rx_queue rx_queues[CONFIG_ISOTP_FAST_MAX_BINDINGS];
 
-/* The queue itself, in which the driver puts the frames */
 static struct k_msgq *rx_queue_msgq(const struct isotp_fast_rx_queue *queue)
 {
     return &isotp_fast_rx_msgqs[queue - rx_queues];
@@ -1152,7 +1133,7 @@ static void isotp_fast_thread_main(void *p1, void *p2, void *p3)
     }
 }
 
-/* Gives the context a free queue, and starts the thread if this is the first use */
+/* Starts the thread on first use */
 static int acquire_rx_queue(struct isotp_fast_ctx *ctx)
 {
     int result = ISOTP_NO_CTX_LEFT;
@@ -1198,7 +1179,6 @@ static void release_rx_queue(struct isotp_fast_ctx *ctx)
     k_mutex_unlock(&isotp_fast_rx_queues_lock);
 }
 
-/* Routes a received frame to the transfer that it belongs to */
 static void process_frame(struct isotp_fast_ctx *ctx, struct can_frame *frame)
 {
     int index = 0;
@@ -1634,8 +1614,7 @@ int isotp_fast_recv(struct isotp_fast_ctx *ctx, struct can_filter sender, uint8_
     struct isotp_fast_recv_await_ctx *actx;
     int ret;
 
-    /* The transfers belong to the ISO-TP thread as much as to the caller: they are only
-     * looked at with the lock held, which is let go of while waiting. */
+    /* Transfers are only looked at with the lock held, which is let go of while waiting */
     k_mutex_lock(&isotp_fast_work_lock, K_FOREVER);
 
     /* first see whether the caller is in the middle of a message */
@@ -1678,7 +1657,6 @@ int isotp_fast_recv(struct isotp_fast_ctx *ctx, struct can_filter sender, uint8_
         }
 
         if (actx->rctx == NULL) {
-            /* nothing yet, so wait for something to happen */
             LOG_DBG("Waiting for message matching %x:%x", sender.id, sender.mask);
             k_mutex_unlock(&isotp_fast_work_lock);
             ret = k_sem_take(await_sem(actx), timeout);
@@ -1711,7 +1689,6 @@ int isotp_fast_recv(struct isotp_fast_ctx *ctx, struct can_filter sender, uint8_
                 if (rctx->error != 0) {
                     break;
                 }
-                /* wait for more of the message to arrive */
                 k_mutex_unlock(&isotp_fast_work_lock);
                 ret = k_msgq_get(recv_queue(rctx), &frag, timeout);
                 k_mutex_lock(&isotp_fast_work_lock, K_FOREVER);

@@ -25,15 +25,11 @@
 extern "C" {
 #endif
 
-/* Only pointers to network buffers are kept here. The header that defines them has a
- * different name from one Zephyr release to another. */
+/* forward declared: the header's name differs between Zephyr releases */
 struct net_buf;
 
-/*
- * CAN sender
- */
+/* CAN sender */
 
-/** What the sender thread is asked to send */
 struct can_sender_item
 {
     const struct device *dev;
@@ -44,16 +40,13 @@ struct can_sender_item
 
 extern struct k_thread can_sender_thread;
 K_THREAD_STACK_DECLARE(can_sender_stack, CONFIG_THINGSET_PLUS_PLUS_CAN_SENDER_THREAD_STACK_SIZE);
-/** Guards the start of the sender thread */
 extern struct k_mutex can_sender_start_lock;
 /** Queue of struct can_sender_item */
 extern struct k_msgq can_sender_queue;
-/** On which the callers of can_sender_send() wait for their frame */
+/** One per caller waiting in can_sender_send() */
 extern struct k_sem can_sender_waiter_sems[CONFIG_THINGSET_PLUS_PLUS_CAN_SENDER_MAX_WAITERS];
 
-/*
- * CAN receiver
- */
+/* CAN receiver */
 
 extern struct k_thread can_receiver_thread;
 K_THREAD_STACK_DECLARE(can_receiver_stack, CONFIG_THINGSET_PLUS_PLUS_CAN_RECEIVER_THREAD_STACK_SIZE);
@@ -62,9 +55,7 @@ extern struct k_mutex can_receiver_lock;
 /** Queues of struct can_frame, one per filter */
 extern struct k_msgq can_receiver_msgqs[CONFIG_THINGSET_PLUS_PLUS_CAN_RECEIVER_MAX_FILTERS];
 
-/*
- * CAN listeners (subscriptions)
- */
+/* CAN listeners (subscriptions) */
 
 extern struct k_thread can_listener_threads[CONFIG_THINGSET_PLUS_PLUS_CAN_MAX_SUBSCRIPTIONS];
 K_THREAD_STACK_ARRAY_DECLARE(can_listener_stacks, CONFIG_THINGSET_PLUS_PLUS_CAN_MAX_SUBSCRIPTIONS,
@@ -72,15 +63,13 @@ K_THREAD_STACK_ARRAY_DECLARE(can_listener_stacks, CONFIG_THINGSET_PLUS_PLUS_CAN_
 /** Queues of struct can_frame, one per listener */
 extern struct k_msgq can_listener_msgqs[CONFIG_THINGSET_PLUS_PLUS_CAN_MAX_SUBSCRIPTIONS];
 
-/*
- * ISO-TP
- */
+/* ISO-TP */
 
 extern struct k_thread isotp_fast_thread;
 K_THREAD_STACK_DECLARE(isotp_fast_thread_stack, CONFIG_ISOTP_FAST_THREAD_STACK_SIZE);
-/** Guards the lists of transfers of the bound contexts. Never held while a callback runs. */
+/** Guards the transfer lists of the bound contexts. Never held while a callback runs. */
 extern struct k_mutex isotp_fast_ctx_lock;
-/** Tells the ISO-TP thread that the state machine of some context is due to run */
+/** Given when the state machine of a context is due to run */
 extern struct k_sem isotp_fast_work_sem;
 /** Held by the ISO-TP thread while it runs a state machine */
 extern struct k_mutex isotp_fast_work_lock;

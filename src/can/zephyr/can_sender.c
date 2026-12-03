@@ -72,10 +72,8 @@ int can_sender_submit(const struct device *dev, const struct can_frame *frame,
 }
 
 /*
- * Callers that wait for their frame. Each needs a semaphore to wait on (that of the
- * same index in can_sender_waiter_sems), which has to outlive the wait if the frame is
- * not sent in time; hence a pool, from which a waiter that gave up is returned only
- * once its frame has been dealt with.
+ * Callers that wait for their frame. A waiter that gave up is freed only once its frame
+ * has been dealt with: the semaphore has to outlive the wait.
  */
 enum
 {

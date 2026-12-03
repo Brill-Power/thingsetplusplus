@@ -9,8 +9,7 @@
 
 namespace ThingSet::Can::Zephyr {
 
-/* Which of the semaphores on which client transports wait for their response (see
- * thingset_can_response_sems) are taken */
+/* which of thingset_can_response_sems are taken */
 static std::atomic<bool> responseSemaphoreUsed[ARRAY_SIZE(thingset_can_response_sems)];
 
 bool ThingSetZephyrCanClientTransport::ResponseSemaphore::acquire()
