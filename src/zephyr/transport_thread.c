@@ -12,7 +12,7 @@ LOG_MODULE_REGISTER(thingset_thread, CONFIG_THINGSET_PLUS_PLUS_LOG_LEVEL);
 /* How long a thread sleeps between checks of its queues when k_poll() fails */
 #define WITHOUT_POLL_INTERVAL K_MSEC(1)
 
-bool thingset_thread_may_start(int priority, const char *name)
+bool thingset_thread_can_start(int priority, const char *name)
 {
     if (k_is_user_context()) {
         int own_priority = k_thread_priority_get(k_current_get());
@@ -31,7 +31,7 @@ bool thingset_thread_may_start(int priority, const char *name)
 int thingset_thread_start(struct k_thread *thread, k_thread_stack_t *stack, size_t stack_size, k_thread_entry_t entry,
                           void *p1, int priority, const char *name)
 {
-    if (!thingset_thread_may_start(priority, name)) {
+    if (!thingset_thread_can_start(priority, name)) {
         return -EPERM;
     }
 

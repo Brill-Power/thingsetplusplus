@@ -48,7 +48,7 @@ _ThingSetSocketSubscriptionTransport::~_ThingSetSocketSubscriptionTransport()
 bool _ThingSetSocketSubscriptionTransport::subscribe(std::function<void(const SocketEndpoint &, ThingSetBinaryDecoder &)> callback)
 {
     // checked first: a bound socket cannot be unbound
-    if (!mayStartThread()) {
+    if (!canStartThread()) {
         return false;
     }
 
@@ -94,9 +94,9 @@ void ThingSetSocketSubscriptionTransport::runListener(void *p1, void *, void *)
 
 #define SUBSCRIPTION_THREAD_NAME "thingset_ip_subscription"
 
-bool ThingSetSocketSubscriptionTransport::mayStartThread()
+bool ThingSetSocketSubscriptionTransport::canStartThread()
 {
-    return thingset_thread_may_start(THINGSET_IP_SUBSCRIPTION_THREAD_PRIORITY, SUBSCRIPTION_THREAD_NAME);
+    return thingset_thread_can_start(THINGSET_IP_SUBSCRIPTION_THREAD_PRIORITY, SUBSCRIPTION_THREAD_NAME);
 }
 
 bool ThingSetSocketSubscriptionTransport::startThread()

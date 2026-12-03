@@ -24,10 +24,10 @@ int thingset_thread_start(struct k_thread *thread, k_thread_stack_t *stack, size
                           void *p1, int priority, const char *name);
 
 /**
- * Whether the caller may start a thread of this priority: a user thread may start none
+ * Whether the caller can start a thread of this priority: a user thread can start none
  * of higher priority than its own. Logs the reason if not.
  */
-bool thingset_thread_may_start(int priority, const char *name);
+bool thingset_thread_can_start(int priority, const char *name);
 
 /**
  * Call this when k_poll() fails in one of a transport's threads, then check the queues
