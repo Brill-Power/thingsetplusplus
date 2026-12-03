@@ -96,8 +96,7 @@ static struct isotp_fast_recv_ctx *alloc_recv_ctx(void)
     return NULL;
 }
 
-/* Has the ISO-TP thread run the state machine of the transfer. May be called from any
- * context; asking again before it has run changes nothing. */
+/* May be called from any context */
 static void submit_send_work(struct isotp_fast_send_ctx *sctx)
 {
     atomic_set(&sctx->work_pending, 1);
@@ -809,7 +808,6 @@ static bool isotp_fast_thread_started;
 
 static void process_frame(struct isotp_fast_ctx *ctx, struct can_frame *frame);
 
-/* Runs the timeout handlers of the transfers whose deadline has passed */
 static void run_expired_timers(void)
 {
     uint32_t now = timer_now();
@@ -839,8 +837,7 @@ static void run_expired_timers(void)
     }
 }
 
-/* How long the ISO-TP thread may wait for something to happen: until the earliest
- * deadline of a transfer */
+/* Until the earliest deadline of a transfer */
 static k_timeout_t next_timer_timeout(void)
 {
     int64_t uptime = k_uptime_ticks();
@@ -864,12 +861,11 @@ static k_timeout_t next_timer_timeout(void)
     if (earliest <= 0) {
         return K_NO_WAIT;
     }
-    /* the very tick of the deadline: a relative timeout would be rounded up again */
+    /* absolute: a relative timeout would be rounded up again */
     return K_TIMEOUT_ABS_TICKS(uptime + earliest);
 }
 
-/* Runs the state machines that are due to. One that is asked for while this is under
- * way is either picked up here or, the semaphore having been given again, next time. */
+/* Work asked for while this runs is picked up here or, the semaphore being given again, next time */
 static void run_pending_work(void)
 {
     for (size_t i = 0; i < ARRAY_SIZE(recv_ctxs); i++) {
@@ -1165,8 +1161,7 @@ static void send_state_machine(struct isotp_fast_send_ctx *sctx)
              * */
 
         case ISOTP_TX_WAIT_BACKLOG:
-            /* The last frame has been handed to the driver; the message is sent once
-             * the driver has reported on every frame. Each report runs this again. */
+            /* sent once the sender has reported on every frame; each report runs this again */
             if (atomic_get(&sctx->pending_cb) > 0) {
                 break;
             }
@@ -1354,8 +1349,7 @@ int isotp_fast_unbind(struct isotp_fast_ctx *ctx)
     if (ctx->filter_id >= 0 && ctx->can_dev) {
         can_remove_rx_filter(ctx->can_dev, ctx->filter_id);
         ctx->filter_id = -1;
-        /* frames still queued are dropped; returns once the ISO-TP thread is not
-         * in the middle of processing a frame for this context */
+        /* returns once the ISO-TP thread is not processing a frame for this context */
         release_rx_queue(ctx);
     }
 

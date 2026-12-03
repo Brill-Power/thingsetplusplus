@@ -23,7 +23,6 @@ ThingSetReadWriteProperty<float> totalVoltage { 0x300, 0, "totalVoltage", 24.0f 
 
 ThingSetUserFunction<0x1000, 0x0, "xAddNumber", int, int, int> addNumber([](auto x, auto y) { return x + y; });
 
-/* Application code that is reached through a request: reports the mode it was called in */
 ThingSetUserFunction<0x1100, 0x0, "xIsUserContext", int> isUserContext([]() { return k_is_user_context() ? 1 : 0; });
 
 /// @brief A server with no transport, whose request handler can be called directly.
@@ -91,8 +90,7 @@ ZTEST_USER(ZephyrUserspace, test_exec)
     zassert_equal(5, response[length - 1], "result 0x%x", response[length - 1]);
 }
 
-/* Application callbacks run in the thread that handles the request, so they are
- * unprivileged when that thread is. */
+/* Callbacks run in the thread that handles the request */
 ZTEST_USER(ZephyrUserspace, test_callback_runs_unprivileged)
 {
     /* exec 0x1100 [] */
@@ -121,8 +119,7 @@ ZTEST_USER(ZephyrUserspace, test_logging)
     LOG_WRN("transient string: %s", "copied by the logging system call");
 }
 
-/* Sanity check of the environment rather than of ThingSet++: without it, a
- * configuration in which nothing is protected would pass every test above. */
+/* Checks the environment, not ThingSet++: with nothing protected, every test above still passes */
 ZTEST_USER(ZephyrUserspace, test_kernel_memory_is_protected)
 {
     zassert_true(k_is_user_context());

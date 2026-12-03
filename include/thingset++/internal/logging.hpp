@@ -11,9 +11,8 @@ namespace ThingSet::Logging {
 LOG_MODULE_DECLARE(thingsetplusplus, CONFIG_THINGSET_PLUS_PLUS_LOG_LEVEL);
 }
 
-/* Zephyr's logging macros declare local variables (_options, _mode, ...). A message
- * logged from a member function of a class that has a member of the same name, as the
- * decoders do, makes -Wshadow report them; hence the check is off inside the macro. */
+/* Zephyr's logging macros declare locals (_options, _mode, ...) that -Wshadow reports
+ * when a class has members of the same name. */
 #define THINGSET_ZEPHYR_LOG(statement) \
     { \
         using namespace ThingSet::Logging; \

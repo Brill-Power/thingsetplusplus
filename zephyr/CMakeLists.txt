@@ -6,11 +6,8 @@ endif()
 
 zephyr_library_named("thingset++")
 
-# Strict compiler diagnostics, on top of Zephyr's baseline (-Wall and a few more), for
-# the library and for the Zephyr tests (which link thingset_strict_interface to 'app').
-# Applications that use the library are not affected. Because a Zephyr library links
-# zephyr_interface first, these land after Zephyr's flags, which is what lets a check
-# that Zephyr turns off be turned back on.
+# Strict diagnostics for the library and its Zephyr tests, not for applications. They
+# land after Zephyr's flags, so a check that Zephyr turns off can be turned back on.
 add_library(thingset_strict_interface INTERFACE)
 target_compile_options(thingset_strict_interface INTERFACE
     -Wextra

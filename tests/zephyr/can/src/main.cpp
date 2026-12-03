@@ -151,7 +151,7 @@ ZTEST(ZephyrClientServer, test_name) \
     }); \
 \
     k_sem_take(&serverCompleted, K_FOREVER); \
-    /* the thread objects are reused by the next test: wait for both to have exited */ \
+    /* the thread objects are reused by the next test */ \
     k_thread_join(&clientThread, K_FOREVER); \
     k_thread_join(&serverThread, K_FOREVER); \
 }
@@ -182,8 +182,7 @@ ZCLIENT_SERVER_TEST(test_update,
     zassert_equal(25.0f, totalVoltage.getValue());
 )
 
-/* Multi-frame response to a single-frame request. Repeated, so that the ISO-TP
- * contexts of one transfer are released and reused by the next. */
+/* Repeated, so that ISO-TP contexts are released and reused */
 ZCLIENT_SERVER_TEST(test_get_multi_frame_response,
     for (int round = 0; round < 5; round++) {
         for (size_t i = 0; i < largeArray.size(); i++) {
@@ -201,7 +200,6 @@ ZCLIENT_SERVER_TEST(test_get_multi_frame_response,
     }
 )
 
-/* Multi-frame request with a single-frame response. */
 ZCLIENT_SERVER_TEST(test_update_multi_frame_request,
     for (int round = 0; round < 5; round++) {
         LargeArray values;
@@ -280,10 +278,7 @@ ZTEST(ZephyrReports, test_control_round_trip)
     totalVoltage = 24.0f;
 }
 
-/* A multi-frame request to a node that is not there. The first frame goes out, no flow
- * control frame comes back, and the transfer has to time out and let go of its
- * context. There are more rounds than send contexts, so that one which is not let go
- * of shows; the final exchange proves the shared client still works. */
+/* The transfer has to time out and free its context: more rounds than send contexts */
 static std::array<uint8_t, 64> unansweredTransportRx;
 static std::array<uint8_t, 1024> unansweredTransportTx;
 static std::array<uint8_t, 64> unansweredClientRx;

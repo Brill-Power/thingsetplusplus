@@ -5,11 +5,9 @@
  */
 #pragma once
 
-/* Zephyr declares functions that share their name with a struct (fs_statvfs, which
- * socket.h pulls in, and net_if_mcast_monitor in net_if.h). That is fine in C, but in
- * C++ the function hides the struct's constructor, which -Wshadow reports. The headers
- * are not ours to change, so the check is off for just these includes. Include this
- * file, rather than the Zephyr headers directly, wherever they are needed. */
+/* Zephyr declares functions that share a name with a struct (fs_statvfs,
+ * net_if_mcast_monitor), which -Wshadow reports in C++. Include this file instead of
+ * the Zephyr headers. */
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wshadow"
 #include <zephyr/net/net_if.h>

@@ -26,20 +26,17 @@
 
 #define ISOTP_4BIT_SF_MAX_CAN_DL 8
 
-/**
- * Internal send context. Used to manage the transmission of a single
- * message greater than 1 CAN frame in size.
- */
-/**
- * A one-shot timeout of a transfer. Checked by the ISO-TP thread, which runs the
- * transfer's timeout handler once the deadline has passed.
- */
+/** A one-shot timeout of a transfer, checked by the ISO-TP thread */
 struct isotp_fast_timer
 {
     atomic_t active;   /**< set while the timeout is running */
     uint32_t deadline; /**< in ticks of uptime, modulo 2^32 */
 };
 
+/**
+ * Internal send context. Used to manage the transmission of a single
+ * message greater than 1 CAN frame in size.
+ */
 struct isotp_fast_send_ctx
 {
     sys_snode_t node;               /**< linked list node in @ref isotp_send_ctx_list */
