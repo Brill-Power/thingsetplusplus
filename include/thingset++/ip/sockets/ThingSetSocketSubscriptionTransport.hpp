@@ -45,7 +45,7 @@ protected:
 
     void runListener();
     /// @brief Asked before anything that cannot be undone if the thread cannot start.
-    virtual bool mayStartThread()
+    virtual bool canStartThread()
     {
         return true;
     }
@@ -68,7 +68,7 @@ private:
     static void runListener(void *p1, void *, void *);
 
 protected:
-    bool mayStartThread() override;
+    bool canStartThread() override;
     bool startThread() override;
 #else
 private:

@@ -124,7 +124,7 @@ _ThingSetSocketServerTransport::~_ThingSetSocketServerTransport()
 bool _ThingSetSocketServerTransport::listen(std::function<int(const SocketEndpoint &, uint8_t *, size_t, uint8_t *, size_t)> callback)
 {
     // checked first: a bound socket cannot be unbound
-    if (!mayStartThreads()) {
+    if (!canStartThreads()) {
         return false;
     }
 
@@ -388,10 +388,10 @@ ThingSetSocketServerTransport::ThingSetSocketServerTransport(net_if *iface) : _T
 #define HANDLER_THREAD_NAME "thingset_ip_handler"
 #define ACCEPT_THREAD_NAME  "thingset_ip_accept"
 
-bool ThingSetSocketServerTransport::mayStartThreads()
+bool ThingSetSocketServerTransport::canStartThreads()
 {
-    return thingset_thread_may_start(CONFIG_THINGSET_PLUS_PLUS_SOCKET_HANDLER_THREAD_PRIORITY, HANDLER_THREAD_NAME)
-           && thingset_thread_may_start(CONFIG_THINGSET_PLUS_PLUS_SOCKET_ACCEPT_THREAD_PRIORITY, ACCEPT_THREAD_NAME);
+    return thingset_thread_can_start(CONFIG_THINGSET_PLUS_PLUS_SOCKET_HANDLER_THREAD_PRIORITY, HANDLER_THREAD_NAME)
+           && thingset_thread_can_start(CONFIG_THINGSET_PLUS_PLUS_SOCKET_ACCEPT_THREAD_PRIORITY, ACCEPT_THREAD_NAME);
 }
 
 bool ThingSetSocketServerTransport::startThreads()

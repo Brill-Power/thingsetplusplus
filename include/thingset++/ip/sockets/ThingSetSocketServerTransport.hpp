@@ -120,7 +120,7 @@ private:
 protected:
     /// @brief Whether the threads can be started, which is asked before anything is
     /// done that cannot be undone if they cannot.
-    virtual bool mayStartThreads()
+    virtual bool canStartThreads()
     {
         return true;
     }
@@ -152,7 +152,7 @@ public:
     ThingSetSocketServerTransport(net_if *iface);
 
 protected:
-    bool mayStartThreads() override;
+    bool canStartThreads() override;
     bool startThreads() override;
     void shareWithHandler(int sock) override;
 

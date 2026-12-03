@@ -24,10 +24,10 @@ int thingset_thread_start(struct k_thread *thread, k_thread_stack_t *stack, size
                           void *p1, int priority, const char *name);
 
 /**
- * Whether the caller may start a thread of this priority: a user thread, none higher
+ * Whether the caller can start a thread of this priority: a user thread, none higher
  * than its own. Logs why not.
  */
-bool thingset_thread_may_start(int priority, const char *name);
+bool thingset_thread_can_start(int priority, const char *name);
 
 /**
  * For a thread whose k_poll() has failed, which it does at once for a user thread whose
