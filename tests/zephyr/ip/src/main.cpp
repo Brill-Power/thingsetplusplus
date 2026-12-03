@@ -514,10 +514,7 @@ static void runUnprivileged(void (*function)(), int priority)
     k_thread_join(&setupThread, K_FOREVER);
 }
 
-/*
- * A user thread that has not been given the use of the server cannot send through its
- * sockets: a report that it publishes is refused, and the thread goes on.
- */
+/* A user thread without a grant cannot send through the server's sockets: its report is refused */
 static __noinit k_thread uninvitedThread;
 K_THREAD_STACK_DEFINE(uninvitedStack, 2048);
 /* 1 once the thread is about to publish, 2 once it has returned from that */
@@ -532,7 +529,7 @@ ZTEST(ZephyrIp, test_publish_refused_to_thread_without_access)
     uninvitedReached = 0;
     uninvitedPublished = true;
     k_msgq_purge(&test_network_datagrams);
-    /* with no call of thingset_ip_grant_access() for it */
+    /* no thingset_ip_grant_access() for it */
     k_thread_create(
         &uninvitedThread, uninvitedStack, K_THREAD_STACK_SIZEOF(uninvitedStack),
         [](void *, void *, void *) {
@@ -552,12 +549,8 @@ ZTEST(ZephyrIp, test_publish_refused_to_thread_without_access)
 }
 
 #ifdef CONFIG_THINGSET_PLUS_PLUS_TEST_LOAD
-/*
- * What matters more than communication in an application: a thread of the highest
- * priority, in supervisor mode, that takes the processor for 3 ms in every 10 ms and
- * does not let go of it meanwhile. It runs from the setup for as long as there are
- * tests. See load.conf.
- */
+/* A supervisor thread of the highest priority that holds the processor for 3 ms in every
+ * 10 ms. See load.conf. */
 #define LOAD_PERIOD_US 10000
 #define LOAD_BUSY_US   3000
 

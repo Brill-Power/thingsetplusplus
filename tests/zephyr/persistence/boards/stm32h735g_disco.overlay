@@ -1,5 +1,4 @@
-/* The board has no EEPROM: one that is simulated in memory stands in for it. What is
- * tested is the way to the driver, which is the same for any EEPROM. */
+/* No EEPROM: a simulated one stands in. The way to the driver is the same. */
 / {
 	chosen {
 		thingset,eeprom = &eeprom0;
