@@ -30,9 +30,9 @@ extern "C" {
 
 /**
  * Grants a thread access to the kernel objects of the CAN transport and to a
- * controller, and assigns it a resource pool unless it has one. A pool of the
- * application's needs room for CONFIG_THINGSET_PLUS_PLUS_CAN_RECEIVER_MAX_FILTERS and
- * for CONFIG_ISOTP_FAST_MAX_BINDINGS + 1 poll events (struct k_poll_event).
+ * controller, and assigns it a resource pool. A thread that already has a pool keeps
+ * it: that pool then needs room for CONFIG_THINGSET_PLUS_PLUS_CAN_RECEIVER_MAX_FILTERS
+ * plus CONFIG_ISOTP_FAST_MAX_BINDINGS + 1 poll events (struct k_poll_event).
  *
  * To be called in supervisor mode, once per controller, after the thread is created
  * and before it first uses the transport: a K_THREAD_DEFINE thread exists once main()
