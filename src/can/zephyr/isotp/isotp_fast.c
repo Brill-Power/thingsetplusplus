@@ -68,7 +68,7 @@ static void timer_stop(struct isotp_fast_timer *timer)
     atomic_clear(&timer->active);
 }
 
-/* Ticks from now until the deadline; zero or less if it has passed */
+/* Ticks from now until the deadline; zero or less once it is due */
 static int32_t timer_remaining(const struct isotp_fast_timer *timer, uint32_t now)
 {
     return (int32_t)(timer->deadline - now);
@@ -97,13 +97,13 @@ static struct isotp_fast_recv_ctx *alloc_recv_ctx(void)
 }
 
 /* May be called from any context */
-static void submit_send_work(struct isotp_fast_send_ctx *sctx)
+static void set_send_work_pending(struct isotp_fast_send_ctx *sctx)
 {
     atomic_set(&sctx->work_pending, 1);
     k_sem_give(&work_sem);
 }
 
-static void submit_recv_work(struct isotp_fast_recv_ctx *rctx)
+static void set_recv_work_pending(struct isotp_fast_recv_ctx *rctx)
 {
     atomic_set(&rctx->work_pending, 1);
     k_sem_give(&work_sem);
@@ -367,7 +367,7 @@ static void receive_can_tx(const struct device *dev, int error, void *arg)
     if (error != 0) {
         LOG_ERR("Error sending FC frame (%d)", error);
         receive_report_error(rctx, ISOTP_N_ERROR);
-        submit_recv_work(rctx);
+        set_recv_work_pending(rctx);
     }
 }
 
@@ -582,7 +582,7 @@ static void process_ff_sf(struct isotp_fast_recv_ctx *rctx, struct can_frame *fr
         default:
             LOG_DBG("Got unexpected frame. Ignore");
             receive_report_error(rctx, ISOTP_N_UNEXP_PDU);
-            submit_recv_work(rctx);
+            set_recv_work_pending(rctx);
             return;
     }
 
@@ -608,7 +608,7 @@ static void process_cf(struct isotp_fast_recv_ctx *rctx, struct can_frame *frame
                 frame->data[index] >> ISOTP_PCI_TYPE_POS);
         LOG_DBG("%x %x %x %x %x %x %x %x ...", frame->data[0], frame->data[1], frame->data[2], frame->data[3], frame->data[4], frame->data[5], frame->data[6], frame->data[7]);
         receive_report_error(rctx, ISOTP_N_UNEXP_PDU);
-        submit_recv_work(rctx);
+        set_recv_work_pending(rctx);
         return;
     }
 
@@ -617,7 +617,7 @@ static void process_cf(struct isotp_fast_recv_ctx *rctx, struct can_frame *frame
     if ((frame->data[index++] & ISOTP_PCI_SN_MASK) != rctx->sn_expected++) {
         LOG_ERR("Sequence number mismatch");
         receive_report_error(rctx, ISOTP_N_WRONG_SN);
-        submit_recv_work(rctx);
+        set_recv_work_pending(rctx);
         return;
     }
 
@@ -636,7 +636,7 @@ static void process_cf(struct isotp_fast_recv_ctx *rctx, struct can_frame *frame
 
     if (rctx->rem_len == 0) {
         rctx->state = ISOTP_RX_STATE_RECYCLE;
-        submit_recv_work(rctx); // to dispatch complete message
+        set_recv_work_pending(rctx); // to dispatch complete message
         return;
     }
 
@@ -665,7 +665,7 @@ static void receive_timeout_handler(struct isotp_fast_recv_ctx *rctx)
             break;
     }
 
-    submit_recv_work(rctx);
+    set_recv_work_pending(rctx);
 }
 
 static void receive_can_rx(struct isotp_fast_ctx *ctx, struct isotp_fast_addr sender_addr, struct can_frame *frame)
@@ -704,7 +704,7 @@ static void receive_can_rx(struct isotp_fast_ctx *ctx, struct isotp_fast_addr se
             LOG_DBG("Got a frame in a state where it is unexpected.");
     }
 
-    submit_recv_work(rctx);
+    set_recv_work_pending(rctx);
 }
 
 static inline void prepare_frame(struct can_frame *frame, struct isotp_fast_ctx *ctx,
@@ -783,7 +783,7 @@ static void send_can_rx(struct isotp_fast_send_ctx *sctx, struct can_frame *fram
         send_report_error(sctx, ISOTP_N_UNEXP_PDU);
     }
 
-    submit_send_work(sctx);
+    set_send_work_pending(sctx);
 }
 
 /*
@@ -808,6 +808,7 @@ static bool isotp_fast_thread_started;
 
 static void process_frame(struct isotp_fast_ctx *ctx, struct can_frame *frame);
 
+/* Each check is made with the lock held, so that unbind cannot free the context before its handler runs */
 static void run_expired_timers(void)
 {
     uint32_t now = timer_now();
@@ -1022,7 +1023,7 @@ static void send_can_tx_callback(const struct device *dev, int error, void *arg)
 
     /* What happens next is for the state machine to decide. This callback can run
      * before can_send() has even returned to it, so it must not act on the state. */
-    submit_send_work(sctx);
+    set_send_work_pending(sctx);
 }
 
 static inline int send_ff(struct isotp_fast_send_ctx *sctx)
@@ -1189,7 +1190,7 @@ static void send_timeout_handler(struct isotp_fast_send_ctx *sctx)
         send_report_error(sctx, ISOTP_N_TIMEOUT_BS);
     }
 
-    submit_send_work(sctx);
+    set_send_work_pending(sctx);
 }
 
 static inline void prepare_filter(struct can_filter *filter, uint32_t rx_addr,
@@ -1565,7 +1566,7 @@ int isotp_fast_send(struct isotp_fast_ctx *ctx, const uint8_t *data, size_t len,
         context->rem_len = len;
         context->cb_arg = cb_arg;
 
-        submit_send_work(context);
+        set_send_work_pending(context);
     }
     return ISOTP_N_OK;
 }
