@@ -8,14 +8,10 @@
 
 /**
  * @file
- * A network interface for the tests, with an address of its own (192.0.2.1/24) and
- * nothing at the other end.
- *
- * What is sent to the interface's own address never leaves the network stack, which
- * hands it straight back: that is how the clients of the tests reach the server. What
- * is broadcast does leave, and nothing brings it back: a node does not hear its own
- * broadcasts. The interface keeps the UDP datagrams that are sent through it, for the
- * tests to look at.
+ * A network interface for the tests (192.0.2.1/24) with nothing at the other end. The
+ * network stack hands back what is sent to the interface's own address, which is how
+ * clients reach the server. Broadcasts do not come back: the UDP datagrams sent are
+ * kept for the tests to look at.
  */
 
 #include <zephyr/kernel.h>
@@ -37,20 +33,18 @@ extern "C" {
 /** A UDP datagram that was sent through the interface */
 struct test_network_datagram
 {
-    /** Where it was sent to, in network byte order */
+    /** Destination address, in network byte order */
     uint32_t destination;
-    /** The port it was sent to, in host byte order */
+    /** Destination port, in host byte order */
     uint16_t port;
-    /** The length of the payload, of which no more than is kept below */
+    /** Length of the payload, which may be more than is kept */
     uint16_t length;
     uint8_t payload[600];
 };
 
-/** The interface */
 struct net_if *test_network_interface(void);
 
-/** The datagrams that have been sent and not yet looked at: a queue of struct
- * test_network_datagram */
+/** Queue of struct test_network_datagram: what was sent and not yet looked at */
 extern struct k_msgq test_network_datagrams;
 
 #ifdef __cplusplus

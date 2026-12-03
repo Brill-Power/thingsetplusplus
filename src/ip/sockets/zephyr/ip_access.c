@@ -5,10 +5,8 @@
  */
 
 /*
- * This runs in supervisor mode in an application whose other ThingSet++ code does not.
- * It is to remain what it is: the provision of a resource pool, which fails if the
- * thread does not exist, and a list of k_object_access_grant() calls for the objects
- * of ip_kernel_objects.c and for the sockets it is given. Nothing else.
+ * Runs in supervisor mode. Keep it to a resource pool and k_object_access_grant() calls
+ * for the objects of ip_kernel_objects.c and the sockets.
  */
 
 /* Zephyr's network headers are not written to the warning set of the library */
@@ -29,17 +27,14 @@ int thingset_ip_grant_sockets(k_tid_t thread, const int *sockets, size_t count)
         return result;
     }
 
-    /* Server */
     k_object_access_grant(&thingset_ip_accept_thread, thread);
     k_object_access_grant(thingset_ip_accept_stack, thread);
     k_object_access_grant(&thingset_ip_handler_thread, thread);
     k_object_access_grant(thingset_ip_handler_stack, thread);
 
-    /* Subscription */
     k_object_access_grant(&thingset_ip_subscription_thread, thread);
     k_object_access_grant(thingset_ip_subscription_stack, thread);
 
-    /* A socket is a kernel object of the network stack's, which names it */
     for (size_t i = 0; i < count; i++) {
         void *socket = zsock_get_context_object(sockets[i]);
         if (socket == NULL) {

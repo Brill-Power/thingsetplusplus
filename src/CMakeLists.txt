@@ -31,11 +31,8 @@ if(ENABLE_CLIENT)
 endif()
 
 if(ENABLE_ZEPHYR AND (ENABLE_CAN OR ENABLE_SOCKETS))
-    # What the transports share on Zephyr. Their kernel objects are built into a
-    # library of their own: an application that runs ThingSet++ in user threads gives
-    # them access to the data of the thingset++ library, and kernel objects must not be
-    # in memory that user threads can access. With them are the functions that give a
-    # thread the use of a transport, which are called in supervisor mode.
+    # Kernel objects must not be in memory that user threads can access, hence a library
+    # apart from thingset++. The grant functions, which run in supervisor mode, go with it.
     zephyr_library_named("thingset++_kernel")
     target_link_libraries(thingset++_kernel PRIVATE thingset_strict_interface)
     target_sources(thingset++_kernel PRIVATE zephyr/kernel_objects.c)

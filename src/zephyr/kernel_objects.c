@@ -5,19 +5,11 @@
  */
 
 /*
- * The resource pool of the transports.
+ * The resource pool of the transports. For a user thread in k_poll() or poll(), the
+ * kernel copies what is waited on into the thread's resource pool for the duration of
+ * the call. Sized for one such call at a time by each thread of the transports.
  *
- * Some threads of the transports wait on several things at once: the CAN receiver
- * thread and the ISO-TP thread on several queues, with k_poll(), and the threads of the
- * IP transport on sockets, with poll(). For a user thread the kernel works on a copy of
- * what is waited on, which it takes from the resource pool of the thread for as long as
- * the call lasts. This is that pool. It has room for one such call by each of the
- * threads, which is all that is ever asked of it: none of them makes a second call
- * before its first has returned.
- *
- * Like the kernel objects of the transports, it is in the thingset++_kernel library,
- * out of the reach of user threads. This runs in supervisor mode in an application whose
- * other ThingSet++ code does not: nothing else belongs in this file.
+ * Runs in supervisor mode: nothing else belongs in this file.
  */
 
 #include "kernel_objects.h"
@@ -29,8 +21,7 @@
 #ifdef CONFIG_USERSPACE
 #include <zephyr/internal/syscall_handler.h>
 
-/* A copy of so many bytes, the reference to the pool that the kernel keeps with it, and
- * what the heap needs to keep track of a block */
+/* the copy, the kernel's reference to the pool, and the heap's block header */
 #define COPY_SIZE(bytes) (ROUND_UP((bytes) + sizeof(void *), 8) + 8)
 
 #ifdef CONFIG_THINGSET_PLUS_PLUS_BACKEND_CAN
@@ -59,7 +50,6 @@
 
 K_HEAP_DEFINE(thingset_resource_heap, CAN_SIZE + IP_SIZE + RESOURCE_HEAP_OVERHEAD);
 
-/* Whether the kernel has set the thread up, and the thread has not ended since */
 static bool thread_exists(k_tid_t thread)
 {
     struct k_object *object = k_object_find(thread);
@@ -75,7 +65,7 @@ int thingset_thread_provide_resource_pool(k_tid_t thread)
         return -ESRCH;
     }
 
-    /* a pool that the application has assigned for uses of its own is left in place */
+    /* a pool that the application assigned is left in place */
     if (thread->resource_pool == NULL) {
         k_thread_heap_assign(thread, &thingset_resource_heap);
     }

@@ -9,7 +9,7 @@
 
 LOG_MODULE_REGISTER(thingset_thread, CONFIG_THINGSET_PLUS_PLUS_LOG_LEVEL);
 
-/* How long a thread that cannot wait for its queues leaves them be */
+/* poll interval when k_poll() fails */
 #define WITHOUT_POLL_INTERVAL K_MSEC(1)
 
 bool thingset_thread_may_start(int priority, const char *name)
@@ -17,7 +17,6 @@ bool thingset_thread_may_start(int priority, const char *name)
     if (k_is_user_context()) {
         int own_priority = k_thread_priority_get(k_current_get());
 
-        /* a lower priority is a higher number */
         if (own_priority > priority) {
             LOG_ERR("Thread %s (priority %d) cannot be started by a user thread of priority %d", name, priority,
                     own_priority);

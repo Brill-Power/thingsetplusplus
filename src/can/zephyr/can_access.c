@@ -5,10 +5,8 @@
  */
 
 /*
- * This runs in supervisor mode in an application whose other ThingSet++ code does not.
- * It is to remain what it is: the provision of a resource pool, which fails if the
- * thread does not exist, and a list of k_object_access_grant() calls for the objects
- * of can_kernel_objects.c and for the controller it is given. Nothing else.
+ * Runs in supervisor mode. Keep it to a resource pool and k_object_access_grant() calls
+ * for the objects of can_kernel_objects.c and the controller.
  */
 
 #include "can_kernel_objects.h"

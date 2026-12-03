@@ -9,10 +9,8 @@
 
 /**
  * @file
- * @brief What the transports share of the kernel when their threads are user threads
- *
- * The kernel objects of each transport are in a file of its own (can_kernel_objects.c,
- * ...), and all of them in a library of their own, thingset++_kernel: see there for why.
+ * What the transports share of the kernel in user mode. Built into thingset++_kernel
+ * with the kernel objects of each transport: see can_kernel_objects.c.
  */
 
 #include <zephyr/kernel.h>
@@ -22,24 +20,17 @@ extern "C" {
 #endif
 
 #ifdef CONFIG_USERSPACE
-/** From which the kernel takes what it needs to serve the threads of the transports
- * that wait on several things at once, when they are user threads. See
- * kernel_objects.c. */
+/** Resource pool for the threads of the transports: see kernel_objects.c */
 extern struct k_heap thingset_resource_heap;
 #endif
 
 /**
- * Makes sure that a thread which is about to be given the use of a transport has a
- * resource pool: its own, if it has been assigned one, and that of the transports
- * otherwise. To be called in supervisor mode.
+ * Assigns a thread the resource pool of the transports, unless it has one. To be called
+ * in supervisor mode. Without CONFIG_USERSPACE it does nothing.
  *
- * Without CONFIG_USERSPACE it has no effect, and returns 0.
- *
- * @retval 0 on success.
- * @retval -ESRCH if the thread does not exist: it has yet to be created, or has ended.
- *         The kernel gives a thread the resource pool of its creator when it sets the
- *         thread up, whatever the thread was assigned before, so there is nothing that
- *         could be done for it.
+ * @retval 0 on success
+ * @retval -ESRCH if the thread does not exist: the kernel would replace the pool with
+ *         that of its creator when it sets the thread up
  */
 int thingset_thread_provide_resource_pool(k_tid_t thread);
 

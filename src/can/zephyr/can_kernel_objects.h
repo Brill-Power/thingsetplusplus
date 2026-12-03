@@ -9,13 +9,8 @@
 
 /**
  * @file
- * @brief The kernel objects of the CAN transport
- *
- * Every thread, stack, queue, semaphore and mutex that the CAN transport uses is
- * defined in can_kernel_objects.c, which says why. The resource pool, which it shares
- * with the other transports, is in kernel_objects.c. The code that uses an object from a
- * pool keeps what it needs to know about it (in use or not, whose it is, ...) in an
- * array of its own, with the same index.
+ * The kernel objects of the CAN transport: see can_kernel_objects.c for why they are
+ * here. Users of a pooled object keep its state in an array of their own, by index.
  */
 
 #include <canbus/can_sender.h>
@@ -80,23 +75,19 @@ extern struct k_mutex isotp_fast_rx_queues_lock;
 extern struct k_msgq isotp_fast_rx_msgqs[CONFIG_ISOTP_FAST_MAX_BINDINGS];
 
 #if defined(CONFIG_ISOTP_FAST_PER_FRAME_DISPATCH) || defined(CONFIG_ISOTP_FAST_BLOCKING_RECEIVE)
-/** Queues of struct net_buf *, the received pieces of a message; one per receive context */
+/** Queues of struct net_buf *, one per receive context */
 extern struct k_msgq isotp_fast_recv_msgqs[CONFIG_ISOTP_FAST_RX_BUF_COUNT];
 #endif
 
 #ifdef CONFIG_ISOTP_FAST_BLOCKING_RECEIVE
-/** On which the callers of isotp_fast_recv() wait for a message to start */
+/** One per caller waiting in isotp_fast_recv() */
 extern struct k_sem isotp_fast_await_sems[CONFIG_ISOTP_FAST_RX_BUF_COUNT];
 #endif
 
-/*
- * ThingSet over CAN
- */
+/* ThingSet over CAN */
 
-/** Guards the claiming of a node address */
 extern struct k_mutex thingset_can_bind_lock;
-/** On which client transports wait for their response. A transport needs an ISO-TP
- * binding to be of any use, so there are as many as there can be bindings. */
+/** One per client transport, each of which needs an ISO-TP binding */
 extern struct k_sem thingset_can_response_sems[CONFIG_ISOTP_FAST_MAX_BINDINGS];
 
 #ifdef __cplusplus

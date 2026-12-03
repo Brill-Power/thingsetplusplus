@@ -46,7 +46,7 @@ static int test_network_send(const struct device *dev, struct net_pkt *pkt)
     if (net_pkt_read(pkt, &ip, sizeof(ip)) != 0 || (ip.vhl & 0xF0) != 0x40 || ip.proto != IPPROTO_UDP) {
         return 0;
     }
-    /* options, of which there are none as a rule */
+    /* IP options */
     if (net_pkt_skip(pkt, (ip.vhl & 0x0F) * 4U - sizeof(ip)) != 0 || net_pkt_read(pkt, &udp, sizeof(udp)) != 0) {
         return 0;
     }

@@ -9,7 +9,7 @@ tests:
       - EXTRA_CFLAGS=-Werror
       - EXTRA_CXXFLAGS=-Werror
   thingset++.ZephyrIp.userspace:
-    # The same tests, with everything in user mode. The native targets have none.
+    # The native targets have no user mode
     filter: CONFIG_ARCH_HAS_USERSPACE
     integration_platforms:
       - qemu_x86
@@ -18,8 +18,7 @@ tests:
       - EXTRA_CFLAGS=-Werror
       - EXTRA_CXXFLAGS=-Werror
   thingset++.ZephyrIp.load:
-    # The same tests again, as the least important part of an application: no
-    # cooperative threads, and a thread above them all that keeps the processor busy.
+    # No cooperative threads, and a thread above them all that keeps the processor busy
     integration_platforms:
       - native_sim/native/64
     extra_args:
@@ -27,7 +26,6 @@ tests:
       - EXTRA_CFLAGS=-Werror
       - EXTRA_CXXFLAGS=-Werror
   thingset++.ZephyrIp.userspace.load:
-    # Both at once
     filter: CONFIG_ARCH_HAS_USERSPACE
     integration_platforms:
       - qemu_x86

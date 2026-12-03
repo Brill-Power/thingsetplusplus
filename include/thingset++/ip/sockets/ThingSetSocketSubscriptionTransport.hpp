@@ -44,17 +44,15 @@ protected:
     bool subscribe(std::function<void(const SocketEndpoint &, ThingSetBinaryDecoder &)> callback) override;
 
     void runListener();
-    /// @brief Whether the thread can be started, which is asked before anything is
-    /// done that cannot be undone if it cannot.
+    /// @brief Asked before anything that cannot be undone if the thread cannot start.
     virtual bool mayStartThread()
     {
         return true;
     }
-    /// @return True if the thread was started.
     virtual bool startThread() = 0;
 
 #ifdef __ZEPHYR__
-    // in brackets, or it reads as a function of a type called int::...
+    // brackets, or it parses as int::thingset_ip_grant_access
     friend int(::thingset_ip_grant_access)(ThingSet::Ip::Sockets::ThingSetSocketSubscriptionTransport &transport,
                                            k_tid_t thread);
 #endif // __ZEPHYR__
