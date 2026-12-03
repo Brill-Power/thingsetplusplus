@@ -13,15 +13,10 @@
 
 LOG_MODULE_REGISTER(can_listener, CONFIG_THINGSET_PLUS_PLUS_LOG_LEVEL);
 
-/*
- * A listener. Its thread, the stack of the thread and the queue that the driver puts
- * the frames in are those of the same index in can_listener_threads,
- * can_listener_stacks and can_listener_msgqs.
- */
+/* Its thread, stack and queue are those of the same index in can_kernel_objects.c */
 struct can_listener_slot
 {
     atomic_t in_use;
-    /** Set by can_listener_stop() to have the thread return from its entry function */
     atomic_t stopping;
     const struct device *dev;
     int driver_filter_id;
@@ -92,7 +87,7 @@ int can_listener_receive(int id, struct can_frame *frame, k_timeout_t timeout)
         return -ECANCELED;
     }
     int result = k_msgq_get(&can_listener_msgqs[id], frame, timeout);
-    /* what was in the queue may have been put there to wake this thread */
+    /* may have been woken by can_listener_stop() */
     if (atomic_get(&slot->stopping)) {
         return -ECANCELED;
     }
@@ -114,15 +109,12 @@ void can_listener_stop(int id)
     can_remove_rx_filter(slot->dev, slot->driver_filter_id);
 
     if (k_current_get() == &can_listener_threads[id]) {
-        /* There is nobody to wait for the thread to return, and nothing for it to return
-         * to if its owner is on the way out. It ends here, and the listener stays taken. */
+        /* Nobody can wait for the thread. It ends here, and the listener stays taken. */
         k_thread_abort(k_current_get());
         return;
     }
 
-    /* The thread is not ended wherever it has got to: it may be holding a lock, or
-     * memory that only it can give back. It is told to return, woken in case it is
-     * waiting for a frame, and waited for. */
+    /* Not aborted, as it may hold a lock or memory: told to return, woken and waited for */
     static const struct can_frame wake_up;
 
     atomic_set(&slot->stopping, 1);

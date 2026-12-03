@@ -167,7 +167,7 @@ bool ThingSetZephyrCanInterface::bind(uint8_t nodeAddress)
         _claimFilterId = addFilter(CanID().setTarget(CanID::broadcastAddress).setBridge(0), onAddressClaimReceived);
         int anyDiscoverFilterId = addFilter(CanID().setSource(CanID::anonymousAddress), onAnyAddressDiscoverReceived);
 
-        /* Gives back what has been taken, so that bind can be called again */
+        /* so that bind can be called again */
         auto abandon = [&](const char *what, int error) {
             LOG_ERROR("Failed to %s: %d", what, error);
             can_receiver_remove_filter(_claimFilterId);
@@ -176,10 +176,7 @@ bool ThingSetZephyrCanInterface::bind(uint8_t nodeAddress)
             _nodeAddress = CanID::broadcastAddress;
             return false;
         };
-        /* Without the filters the claims of other nodes would go unheard, and an address
-         * that one of them holds be claimed all the same. There may be none left to be
-         * had; or the thread of the receiver cannot be started by this thread (see
-         * thingset_can_access.h). */
+        /* without the filters, an address that another node holds would be claimed */
         if (_claimFilterId < 0 || anyDiscoverFilterId < 0) {
             return abandon("add address claim filters", _claimFilterId < 0 ? _claimFilterId : anyDiscoverFilterId);
         }
@@ -199,8 +196,7 @@ bool ThingSetZephyrCanInterface::bind(uint8_t nodeAddress)
                    .setFd(true);
             int err = can_sender_submit(_canDevice, txFrame.getFrame(), nullptr, nullptr);
             if (err == -EPERM) {
-                /* the thread of the sender cannot be started by this thread: trying again
-                 * does not help */
+                /* trying again does not help */
                 return abandon("send address discovery frame", err);
             }
             if (err != 0) {

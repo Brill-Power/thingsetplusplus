@@ -8,8 +8,7 @@ tests:
       - EXTRA_CFLAGS=-Werror
       - EXTRA_CXXFLAGS=-Werror
   thingset++.ZephyrClientServer.load:
-    # The same tests again, as the least important part of an application: no
-    # cooperative threads, and a thread above them all that keeps the processor busy.
+    # No cooperative threads, and a thread above them all that keeps the processor busy
     integration_platforms:
       - native_sim/native/64
     extra_args:
@@ -17,7 +16,6 @@ tests:
       - EXTRA_CFLAGS=-Werror
       - EXTRA_CXXFLAGS=-Werror
   thingset++.ZephyrClientServer.userspace.load:
-    # Both at once
     filter: CONFIG_ARCH_HAS_USERSPACE
     integration_platforms:
       - qemu_x86
@@ -26,8 +24,7 @@ tests:
       - EXTRA_CFLAGS=-Werror
       - EXTRA_CXXFLAGS=-Werror
   thingset++.ZephyrClientServer.two_controllers:
-    # On a bus between two controllers of the board, which have to be wired to each
-    # other: see two_controllers.conf.
+    # Needs two controllers of the board wired to each other: see two_controllers.conf
     platform_allow:
       - stm32h735g_disco
     harness: ztest
@@ -38,7 +35,6 @@ tests:
       - EXTRA_CFLAGS=-Werror
       - EXTRA_CXXFLAGS=-Werror
   thingset++.ZephyrClientServer.two_controllers.userspace.load:
-    # All three at once
     platform_allow:
       - stm32h735g_disco
     harness: ztest
@@ -49,7 +45,7 @@ tests:
       - EXTRA_CFLAGS=-Werror
       - EXTRA_CXXFLAGS=-Werror
   thingset++.ZephyrClientServer.userspace:
-    # The same tests, with everything in user mode. The native targets have none.
+    # The native targets have no user mode
     filter: CONFIG_ARCH_HAS_USERSPACE
     integration_platforms:
       - qemu_x86
