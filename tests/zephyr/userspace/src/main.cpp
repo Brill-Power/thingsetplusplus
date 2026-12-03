@@ -131,6 +131,11 @@ ZTEST_USER(ZephyrUserspace, test_kernel_memory_is_protected)
     zassert_unreachable("read of kernel memory from user mode did not fault");
 }
 
+void grantHandlerAccess(k_tid_t thread)
+{
+    k_object_access_grant(DEVICE_DT_GET(DT_CHOSEN(thingset_eeprom)), thread);
+}
+
 void addThingSetPartition()
 {
     static bool added;

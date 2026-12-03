@@ -1,0 +1,12 @@
+/* No EEPROM: a simulated one stands in */
+/ {
+	chosen {
+		thingset,eeprom = &eeprom0;
+	};
+
+	eeprom0: eeprom0 {
+		status = "okay";
+		compatible = "zephyr,sim-eeprom";
+		size = <4096>;
+	};
+};
