@@ -8,15 +8,9 @@
 
 /**
  * @file
- * A thread of its own for the frames that pass a CAN filter.
- *
- * For a listener whose handling of a frame may take its time, and which should
- * therefore not share the receiver thread (see can_receiver.h). The driver queues the
- * frames; the listener's thread takes them from the queue as it gets to them.
- *
- * The thread, its stack and the queue are taken from a fixed number that are defined
- * here: kernel objects have to be known to the build to be of use to an unprivileged
- * thread, which those inside an object of the caller's are not.
+ * A thread per CAN filter, for listeners too slow to share the receiver thread.
+ * Threads, stacks and queues come from a fixed pool: a kernel object has to be known
+ * to the build to be usable from user mode.
  */
 
 #include <zephyr/drivers/can.h>

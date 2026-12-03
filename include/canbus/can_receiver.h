@@ -8,11 +8,8 @@
 
 /**
  * @file
- * Receiving of CAN frames by a thread of its own.
- *
- * can_add_rx_filter() takes a callback that runs in interrupt context, which an
- * unprivileged thread can therefore not register. Here the frames that pass a filter
- * are queued by the driver and handed to the callback by the receiver thread.
+ * Hands received CAN frames to callbacks in a thread. A user thread cannot register
+ * the interrupt-context callback that can_add_rx_filter() takes.
  */
 
 #include <zephyr/drivers/can.h>

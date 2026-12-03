@@ -37,7 +37,6 @@ public:
 class ThingSetZephyrCanInterface : public _ThingSetZephyrCanInterface
 {
 private:
-    /// @brief Set when another node is heard claiming the address that this one is after.
     std::atomic<bool> _addressInUse;
     int _claimFilterId;
     int _discoverFilterId;

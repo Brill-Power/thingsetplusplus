@@ -23,7 +23,7 @@ class ThingSetZephyrCanRequestResponseContext {
 private:
     ThingSetZephyrCanInterface &_canInterface;
     isotp_fast_ctx _requestResponseContext;
-    /// @brief Set while a received message is being dealt with, which uses both buffers.
+    /// @brief Set while a received message is handled, which uses both buffers.
     std::atomic<bool> _busy;
     uint8_t *_rxBuffer;
     size_t _rxBufferSize;

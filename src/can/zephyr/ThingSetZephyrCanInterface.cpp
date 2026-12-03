@@ -111,7 +111,7 @@ bool ThingSetZephyrCanInterface::claimAddress(uint8_t nodeAddress)
     frame.setFd(true);
     memcpy(frame.getData(), Eui::getArray().data(), Eui::getArray().size());
     frame.setLength(Eui::getArray().size());
-    /* handed to the sender thread: whether and when it goes out is not waited for */
+    /* not waited for */
     return can_sender_submit(_canDevice, frame.getFrame(), nullptr, nullptr) == 0;
 }
 
