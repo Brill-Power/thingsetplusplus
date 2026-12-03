@@ -16,6 +16,14 @@
 #include <thread>
 #endif // __ZEPHYR__
 
+#ifdef __ZEPHYR__
+namespace ThingSet::Ip::Sockets {
+class ThingSetSocketSubscriptionTransport;
+}
+// see thingset_ip_access.hpp
+int thingset_ip_grant_access(ThingSet::Ip::Sockets::ThingSetSocketSubscriptionTransport &transport, k_tid_t thread);
+#endif // __ZEPHYR__
+
 namespace ThingSet::Ip::Sockets {
 
 /// @brief Subscription transport for sockets.
@@ -36,7 +44,18 @@ protected:
     bool subscribe(std::function<void(const SocketEndpoint &, ThingSetBinaryDecoder &)> callback) override;
 
     void runListener();
-    virtual void startThread() = 0;
+    /// @brief Asked before anything that cannot be undone if the thread cannot start.
+    virtual bool canStartThread()
+    {
+        return true;
+    }
+    virtual bool startThread() = 0;
+
+#ifdef __ZEPHYR__
+    // brackets, or it parses as int::thingset_ip_grant_access
+    friend int(::thingset_ip_grant_access)(ThingSet::Ip::Sockets::ThingSetSocketSubscriptionTransport &transport,
+                                           k_tid_t thread);
+#endif // __ZEPHYR__
 };
 
 class ThingSetSocketSubscriptionTransport : public _ThingSetSocketSubscriptionTransport
@@ -49,7 +68,8 @@ private:
     static void runListener(void *p1, void *, void *);
 
 protected:
-    void startThread() override;
+    bool canStartThread() override;
+    bool startThread() override;
 #else
 private:
     std::thread _listenerThread;
@@ -58,7 +78,7 @@ public:
     ~ThingSetSocketSubscriptionTransport();
 
 protected:
-    void startThread() override;
+    bool startThread() override;
 #endif // __ZEPHYR__
 };
 

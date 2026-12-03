@@ -14,13 +14,15 @@
 #include <zephyr/kernel.h>
 #include <zephyr/posix/fcntl.h>
 
+#include "zephyr/ip_access.h"
+#include "zephyr/ip_kernel_objects.h"
+#include "../../zephyr/transport_thread.h"
+
 #define FCNTL zsock_fcntl
 
-K_THREAD_STACK_DEFINE(acceptThreadStack, CONFIG_THINGSET_PLUS_PLUS_SOCKET_ACCEPT_THREAD_STACK_SIZE);
-static struct k_thread acceptThread;
-
-K_THREAD_STACK_DEFINE(handlerThreadStack, CONFIG_THINGSET_PLUS_PLUS_SOCKET_HANDLER_THREAD_STACK_SIZE);
-static struct k_thread handlerThread;
+/* what the resource pool of the transports is sized by: see kernel_objects.c */
+static_assert(THINGSET_IP_SERVER_MAX_CLIENTS == THINGSET_SERVER_MAX_CLIENTS);
+static_assert(THINGSET_IP_POLL_ENTRY_SIZE == sizeof(pollfd));
 #else
 #include "thingset++/ip/InterfaceInfo.hpp"
 #include <netinet/in.h>
@@ -34,6 +36,16 @@ static struct k_thread handlerThread;
 #endif // __ZEPHYR__
 
 namespace ThingSet::Ip::Sockets {
+
+/// EAGAIN and EWOULDBLOCK are one number on some systems and two on others.
+static bool wouldBlock(int error)
+{
+#if EAGAIN == EWOULDBLOCK
+    return error == EAGAIN;
+#else
+    return error == EAGAIN || error == EWOULDBLOCK;
+#endif
+}
 
 #if THINGSET_PLUS_PLUS_SOCKET_SERVER_KEEPALIVE
 static void configureKeepAlive(int sock)
@@ -111,6 +123,11 @@ _ThingSetSocketServerTransport::~_ThingSetSocketServerTransport()
 
 bool _ThingSetSocketServerTransport::listen(std::function<int(const SocketEndpoint &, uint8_t *, size_t, uint8_t *, size_t)> callback)
 {
+    // checked first: a bound socket cannot be unbound
+    if (!canStartThreads()) {
+        return false;
+    }
+
     if (bind(_publishSocketHandle, (struct sockaddr *)&_publishAddress, sizeof(_publishAddress))) {
         return false;
     }
@@ -124,8 +141,7 @@ bool _ThingSetSocketServerTransport::listen(std::function<int(const SocketEndpoi
 #endif
 
     _callback = callback;
-    startThreads();
-    return true;
+    return startThreads();
 }
 
 bool _ThingSetSocketServerTransport::publish(uint8_t *buffer, size_t len)
@@ -186,7 +202,7 @@ void _ThingSetSocketServerTransport::runAcceptor()
 
         int client_sock = accept(_listenSocketHandle, (sockaddr *)&clientAddr, &clientAddrLen);
         if (client_sock < 0) {
-            if (errno != EAGAIN && errno != EWOULDBLOCK) {
+            if (!wouldBlock(errno)) {
                 LOG_ERROR("Accept failed: %d", errno);
             }
             continue;
@@ -202,6 +218,7 @@ void _ThingSetSocketServerTransport::runAcceptor()
             continue;
         }
         _clientCount.fetch_add(1, std::memory_order_acq_rel);
+        shareWithHandler(client_sock);
         if (!enqueuePendingSocket(client_sock)) {
             // cannot happen because the ring has a spare entry over the slot count
             _clientCount.fetch_sub(1, std::memory_order_acq_rel);
@@ -308,7 +325,7 @@ void _ThingSetSocketServerTransport::runHandler()
                 int rxLen = recv(clientSocketHandle, _rxBuf, sizeof(_rxBuf), 0);
 
                 if (rxLen < 0) {
-                    if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                    if (wouldBlock(errno)) {
                         continue;
                     }
                     LOG_ERROR("Receive error on socket %d: %d; closing", clientSocketHandle, errno);
@@ -368,13 +385,42 @@ ThingSetSocketServerTransport::ThingSetSocketServerTransport() : ThingSetSocketS
 ThingSetSocketServerTransport::ThingSetSocketServerTransport(net_if *iface) : _ThingSetSocketServerTransport(getIpAndSubnetForInterface(iface))
 {}
 
-void ThingSetSocketServerTransport::startThreads()
-{
-    _handlerThreadId = k_thread_create(&handlerThread, handlerThreadStack, K_THREAD_STACK_SIZEOF(handlerThreadStack),
-                                       runHandler, this, NULL, NULL, CONFIG_THINGSET_PLUS_PLUS_SOCKET_HANDLER_THREAD_PRIORITY, 0, K_NO_WAIT);
+#define HANDLER_THREAD_NAME "thingset_ip_handler"
+#define ACCEPT_THREAD_NAME  "thingset_ip_accept"
 
-    _acceptorThreadId = k_thread_create(&acceptThread, acceptThreadStack, K_THREAD_STACK_SIZEOF(acceptThreadStack),
-                                        runAcceptor, this, NULL, NULL, CONFIG_THINGSET_PLUS_PLUS_SOCKET_ACCEPT_THREAD_PRIORITY, 0, K_NO_WAIT);
+bool ThingSetSocketServerTransport::canStartThreads()
+{
+    return thingset_thread_can_start(CONFIG_THINGSET_PLUS_PLUS_SOCKET_HANDLER_THREAD_PRIORITY, HANDLER_THREAD_NAME)
+           && thingset_thread_can_start(CONFIG_THINGSET_PLUS_PLUS_SOCKET_ACCEPT_THREAD_PRIORITY, ACCEPT_THREAD_NAME);
+}
+
+bool ThingSetSocketServerTransport::startThreads()
+{
+    if (thingset_thread_start(&thingset_ip_handler_thread, thingset_ip_handler_stack,
+                              K_THREAD_STACK_SIZEOF(thingset_ip_handler_stack), runHandler, this,
+                              CONFIG_THINGSET_PLUS_PLUS_SOCKET_HANDLER_THREAD_PRIORITY, HANDLER_THREAD_NAME)
+        != 0) {
+        return false;
+    }
+    _handlerThreadId = &thingset_ip_handler_thread;
+
+    if (thingset_thread_start(&thingset_ip_accept_thread, thingset_ip_accept_stack,
+                              K_THREAD_STACK_SIZEOF(thingset_ip_accept_stack), runAcceptor, this,
+                              CONFIG_THINGSET_PLUS_PLUS_SOCKET_ACCEPT_THREAD_PRIORITY, ACCEPT_THREAD_NAME)
+        != 0) {
+        return false;
+    }
+    _acceptorThreadId = &thingset_ip_accept_thread;
+    return true;
+}
+
+void ThingSetSocketServerTransport::shareWithHandler(int sock)
+{
+    /* A socket belongs to the thread that accepted it: other user threads need a grant */
+    void *socket = zsock_get_context_object(sock);
+    if (socket != nullptr) {
+        k_object_access_grant(socket, _handlerThreadId);
+    }
 }
 
 void ThingSetSocketServerTransport::runAcceptor(void *p1, void *, void *)
@@ -427,7 +473,7 @@ ThingSetSocketServerTransport::~ThingSetSocketServerTransport()
     }
 }
 
-void ThingSetSocketServerTransport::startThreads()
+bool ThingSetSocketServerTransport::startThreads()
 {
     _handlerThread = std::thread([&]()
     {
@@ -437,7 +483,16 @@ void ThingSetSocketServerTransport::startThreads()
     {
         runAcceptor();
     });
+    return true;
 }
 #endif // __ZEPHYR__
 
 } // namespace ThingSet::Ip::Sockets
+
+#ifdef __ZEPHYR__
+int thingset_ip_grant_access(ThingSet::Ip::Sockets::ThingSetSocketServerTransport &transport, k_tid_t thread)
+{
+    const int sockets[] = { transport._listenSocketHandle, transport._publishSocketHandle };
+    return thingset_ip_grant_sockets(thread, sockets, ARRAY_SIZE(sockets));
+}
+#endif // __ZEPHYR__

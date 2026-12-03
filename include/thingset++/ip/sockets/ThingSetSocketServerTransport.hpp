@@ -58,6 +58,14 @@
 
 #define THINGSET_SERVER_MAX_CLIENTS 8
 
+#ifdef __ZEPHYR__
+namespace ThingSet::Ip::Sockets {
+class ThingSetSocketServerTransport;
+}
+// see thingset_ip_access.hpp
+int thingset_ip_grant_access(ThingSet::Ip::Sockets::ThingSetSocketServerTransport &transport, k_tid_t thread);
+#endif // __ZEPHYR__
+
 namespace ThingSet::Ip::Sockets {
 
 /// @brief Server transport using POSIX sockets.
@@ -110,9 +118,26 @@ private:
     void releaseSlot(size_t slot);
 
 protected:
-    virtual void startThreads() = 0;
+    /// @brief Whether the threads can be started, which is asked before anything is
+    /// done that cannot be undone if they cannot.
+    virtual bool canStartThreads()
+    {
+        return true;
+    }
+    /// @return True if the threads were started.
+    virtual bool startThreads() = 0;
+    /// @brief Called by the acceptor thread for a socket that it has accepted, before it
+    /// leaves the socket to the handler thread.
+    virtual void shareWithHandler(int)
+    {}
     void runAcceptor();
     void runHandler();
+
+#ifdef __ZEPHYR__
+    // in brackets, or it reads as a function of a type called int::...
+    friend int(::thingset_ip_grant_access)(ThingSet::Ip::Sockets::ThingSetSocketServerTransport &transport,
+                                           k_tid_t thread);
+#endif // __ZEPHYR__
 };
 
 class ThingSetSocketServerTransport : public _ThingSetSocketServerTransport
@@ -127,7 +152,9 @@ public:
     ThingSetSocketServerTransport(net_if *iface);
 
 protected:
-    void startThreads() override;
+    bool canStartThreads() override;
+    bool startThreads() override;
+    void shareWithHandler(int sock) override;
 
 private:
     // TODO: consider https://stackoverflow.com/questions/51451843/creating-a-template-to-wrap-c-member-functions-and-expose-as-c-callbacks
@@ -146,7 +173,7 @@ public:
     ~ThingSetSocketServerTransport();
 
 protected:
-    void startThreads() override;
+    bool startThreads() override;
     #endif // __ZEPHYR__
 };
 

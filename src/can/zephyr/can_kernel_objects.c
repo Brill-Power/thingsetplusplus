@@ -5,31 +5,22 @@
  */
 
 /*
- * The kernel objects of the CAN transport.
+ * The kernel objects of the CAN transport. For a user thread to use one, Zephyr needs
+ * it to be:
  *
- * They are all here, in a file that is built into a library of its own, because of
- * what Zephyr asks of a kernel object that a user thread is to use:
+ * - a global that the build can find, which one inside a C++ object is not;
+ * - outside the memory that user threads can access, which the data of the thingset++
+ *   library is not: hence a library of their own;
+ * - initialised, which a user thread cannot do for a queue: hence the pools below are
+ *   initialised at build time, in the kernel's sections for static objects.
  *
- * - It must be a global that the build can find. One inside a C++ object is not.
- *
- * - It must not be in memory that user threads can access. An application that runs
- *   ThingSet++ in user threads gives them access to the data of the ThingSet++ library
- *   as a whole, and Zephyr ignores a kernel object that it finds there. The data of
- *   this library is left where the kernel keeps its own.
- *
- * - A queue or a semaphore must be set up before a user thread can use it, and a user
- *   thread cannot set up a queue. Those of the pools below are therefore set up at
- *   build time and placed with the kernel's other static objects, which is what marks
- *   them as set up.
- *
- * Nothing but kernel objects and the memory that they manage belongs in this file.
+ * Only kernel objects and queue buffers belong here.
  */
 
 #include "can_kernel_objects.h"
 #include <zephyr/sys/iterable_sections.h>
 #include <zephyr/sys/util.h>
 
-/* An array of message queues, each with room for 'depth' items of 'item_type' */
 #define MSGQ_ARRAY_ELEMENT(i, name, item_size, depth)                                                                  \
     Z_MSGQ_INITIALIZER(name[i], (char *)name##_buffers[i], item_size, depth)
 
@@ -88,33 +79,7 @@ MSGQ_ARRAY_DEFINE(isotp_fast_recv_msgqs, CONFIG_ISOTP_FAST_RX_BUF_COUNT, struct 
 SEM_ARRAY_DEFINE(isotp_fast_await_sems, CONFIG_ISOTP_FAST_RX_BUF_COUNT);
 #endif
 
-/*
- * Threads in user mode
- *
- * The receiver thread and the ISO-TP thread each wait on several queues at once, with
- * k_poll(). For a user thread the kernel works on a copy of the events that are waited
- * on, which it takes from the resource pool of the thread for as long as the call
- * lasts. This is that pool. It has room for one call by each of the two threads, which
- * is all that is ever asked of it: neither makes a second call before its first has
- * returned.
- */
-
-#ifdef CONFIG_USERSPACE
-/* The copy, the reference to the pool that the kernel keeps with it, and what the heap
- * needs to keep track of a block */
-#define POLL_COPY_SIZE(events) (ROUND_UP((events) * sizeof(struct k_poll_event) + sizeof(void *), 8) + 8)
-
-/* What the heap needs for itself, with a little to spare */
-#define RESOURCE_HEAP_OVERHEAD 96
-
-K_HEAP_DEFINE(thingset_can_resource_heap,
-              POLL_COPY_SIZE(CONFIG_THINGSET_PLUS_PLUS_CAN_RECEIVER_MAX_FILTERS)
-                  + POLL_COPY_SIZE(CONFIG_ISOTP_FAST_MAX_BINDINGS + 1) + RESOURCE_HEAP_OVERHEAD);
-#endif
-
-/*
- * ThingSet over CAN
- */
+/* ThingSet over CAN */
 
 K_MUTEX_DEFINE(thingset_can_bind_lock);
 SEM_ARRAY_DEFINE(thingset_can_response_sems, CONFIG_ISOTP_FAST_MAX_BINDINGS);

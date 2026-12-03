@@ -13,12 +13,9 @@
 #include <assert.h>
 #include <zephyr/kernel.h>
 #include <zephyr/posix/poll.h>
-
-#define SUBSCRIBE_THREAD_STACK_SIZE 1024
-#define SUBSCRIBE_THREAD_PRIORITY   2
-
-K_THREAD_STACK_DEFINE(subscribe_thread_stack, SUBSCRIBE_THREAD_STACK_SIZE);
-static struct k_thread subscribe_thread;
+#include "zephyr/ip_access.h"
+#include "zephyr/ip_kernel_objects.h"
+#include "../../zephyr/transport_thread.h"
 #else
 #include <poll.h>
 #include <sys/socket.h>
@@ -50,6 +47,11 @@ _ThingSetSocketSubscriptionTransport::~_ThingSetSocketSubscriptionTransport()
 
 bool _ThingSetSocketSubscriptionTransport::subscribe(std::function<void(const SocketEndpoint &, ThingSetBinaryDecoder &)> callback)
 {
+    // checked first: a bound socket cannot be unbound
+    if (!canStartThread()) {
+        return false;
+    }
+
     int ret = bind(_listenSocketHandle, (sockaddr *)&_listenAddress, sizeof(_listenAddress));
 
     if (ret) {
@@ -57,9 +59,7 @@ bool _ThingSetSocketSubscriptionTransport::subscribe(std::function<void(const So
     }
 
     _callback = callback;
-    startThread();
-
-    return true;
+    return startThread();
 }
 
 void _ThingSetSocketSubscriptionTransport::runListener()
@@ -92,12 +92,23 @@ void ThingSetSocketSubscriptionTransport::runListener(void *p1, void *, void *)
     transport->runListener();
 }
 
-void ThingSetSocketSubscriptionTransport::startThread()
-{
-    _listenerThreadId =
-        k_thread_create(&subscribe_thread, subscribe_thread_stack, K_THREAD_STACK_SIZEOF(subscribe_thread_stack),
-                        runListener, this, NULL, NULL, SUBSCRIBE_THREAD_PRIORITY, 0, K_NO_WAIT);
+#define SUBSCRIPTION_THREAD_NAME "thingset_ip_subscription"
 
+bool ThingSetSocketSubscriptionTransport::canStartThread()
+{
+    return thingset_thread_can_start(THINGSET_IP_SUBSCRIPTION_THREAD_PRIORITY, SUBSCRIPTION_THREAD_NAME);
+}
+
+bool ThingSetSocketSubscriptionTransport::startThread()
+{
+    if (thingset_thread_start(&thingset_ip_subscription_thread, thingset_ip_subscription_stack,
+                              K_THREAD_STACK_SIZEOF(thingset_ip_subscription_stack), runListener, this,
+                              THINGSET_IP_SUBSCRIPTION_THREAD_PRIORITY, SUBSCRIPTION_THREAD_NAME)
+        != 0) {
+        return false;
+    }
+    _listenerThreadId = &thingset_ip_subscription_thread;
+    return true;
 }
 #else
 ThingSetSocketSubscriptionTransport::~ThingSetSocketSubscriptionTransport()
@@ -109,13 +120,22 @@ ThingSetSocketSubscriptionTransport::~ThingSetSocketSubscriptionTransport()
     }
 }
 
-void ThingSetSocketSubscriptionTransport::startThread()
+bool ThingSetSocketSubscriptionTransport::startThread()
 {
     _listenerThread = std::thread([&]()
     {
         runListener();
     });
+    return true;
 }
 #endif // __ZEPHYR__
 
 } // namespace ThingSet::Ip::Sockets
+
+#ifdef __ZEPHYR__
+int thingset_ip_grant_access(ThingSet::Ip::Sockets::ThingSetSocketSubscriptionTransport &transport, k_tid_t thread)
+{
+    const int sockets[] = { transport._listenSocketHandle };
+    return thingset_ip_grant_sockets(thread, sockets, ARRAY_SIZE(sockets));
+}
+#endif // __ZEPHYR__
