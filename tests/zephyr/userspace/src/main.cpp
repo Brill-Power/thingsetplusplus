@@ -144,7 +144,7 @@ void addThingSetPartition()
 
 static void *testSetup(void)
 {
-    /* runs privileged: let the user-mode test thread reach the ThingSet++ globals */
+    /* runs privileged */
     addThingSetPartition();
     return nullptr;
 }

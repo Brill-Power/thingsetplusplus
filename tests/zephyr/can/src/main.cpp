@@ -144,8 +144,8 @@ struct Received
 static Received report = { .arrived = &reportArrived };
 static Received control = { .arrived = &controlArrived };
 
-/* Decodes into the Received rather than, as ThingSetListener does, into the node
- * with the reported ID: on a single node that is the very property being published. */
+/* Not into the node with the reported ID, as ThingSetListener does: that is the property
+ * being published */
 static void receive(Received &received, const Can::CanID &sender, ThingSetBinaryDecoder &decoder)
 {
     uint16_t subset;
@@ -176,7 +176,6 @@ using Server = decltype(ThingSetServerBuilder::build(canServerTransport));
 static void runServer(void *, void *, void *)
 {
     LOG_INF("Server starting up");
-    /* requests are handled by the ISO-TP thread */
     static Shared<Server> room;
     Local<Server> server(room, [] { return ThingSetServerBuilder::build(canServerTransport); });
     server->listen();
@@ -186,7 +185,6 @@ static void runServer(void *, void *, void *)
     k_sem_give(&serverCompleted);
 }
 
-/* Without CONFIG_USERSPACE the options have no effect */
 #define CREATE_AND_RUN(thread, stack, function) \
     k_thread_create(&thread, stack, K_THREAD_STACK_SIZEOF(stack), function, NULL, NULL, NULL, 2, \
                     K_USER | K_INHERIT_PERMS, K_NO_WAIT);
@@ -217,7 +215,7 @@ ZTEST_USER(ZephyrClientServer, test_name) \
     createAndRunClient([](auto, auto, auto) \
     { \
         LOG_INF("Creating client"); \
-        /* a request of more than one frame is sent from here by the ISO-TP thread */ \
+        /* static: the ISO-TP thread sends from here */ \
         static std::array<uint8_t, 1024> localRxBuffer; \
         static std::array<uint8_t, 1024> localTxBuffer; \
         ThingSetClient client(canClientTransport, localRxBuffer, localTxBuffer); \
@@ -252,8 +250,6 @@ ZCLIENT_SERVER_TEST(test_exec_function,
     zassert_equal(5, value);
 )
 
-/* The client makes its requests, and the server handles them, in user mode if there is
- * one: the server's part is done by the ISO-TP thread. */
 ZCLIENT_SERVER_TEST(test_mode_of_client_and_server,
     zassert_equal(EXPECT_USER_MODE, k_is_user_context(), "client thread");
     int handledInUserMode;
@@ -307,7 +303,6 @@ ZCLIENT_SERVER_TEST(test_update_multi_frame_request,
     }
 )
 
-/* A report that fits in one frame of the multi-frame report protocol */
 ZTEST_USER(ZephyrReports, test_report_round_trip)
 {
     auto server = ThingSetServerBuilder::build(canServerTransport);
@@ -326,7 +321,6 @@ ZTEST_USER(ZephyrReports, test_report_round_trip)
     totalVoltage = 24.0f;
 }
 
-/* A report that is spread over many frames and reassembled by the subscriber */
 ZTEST_USER(ZephyrReports, test_report_multi_frame_round_trip)
 {
     auto server = ThingSetServerBuilder::build(canServerTransport);
@@ -352,7 +346,6 @@ ZTEST_USER(ZephyrReports, test_report_multi_frame_round_trip)
     totalVoltage = 24.0f;
 }
 
-/* A control message (single-frame report) */
 ZTEST_USER(ZephyrReports, test_control_round_trip)
 {
     for (int round = 0; round < 5; round++) {
@@ -486,14 +479,12 @@ static Can::CanID claimOf(uint8_t address)
         .setMessagePriority(Can::MessagePriority::networkManagement);
 }
 
-/* A real controller hands a frame to the first filter that matches it and to no other.
- * The tests' own filters and interfaces therefore have to be there before the two
- * interfaces of the suite bind: see testSetup. */
+/* A real controller hands a frame to the first matching filter only, so these filters have
+ * to be added before the interfaces of the suite bind: see testSetup. */
 CAN_MSGQ_DEFINE(claimFrames, 4);
 static int claimFramesFilterId = -1;
 static uint8_t latecomerAddress = Can::CanID::broadcastAddress;
 
-/* A node that asks whether our address is free is told that it is not */
 ZTEST_USER(ZephyrClientServer, test_address_is_defended)
 {
     int filterId = claimFramesFilterId;
@@ -516,7 +507,6 @@ ZTEST_USER(ZephyrClientServer, test_address_is_defended)
     zassert_equal(8, can_dlc_to_bytes(frame.dlc));
 }
 
-/* The claims of other nodes are passed on to whoever asked to be told of them */
 static std::atomic<int> claimsHeard;
 static std::atomic<int> claimHeardFrom;
 static std::atomic<bool> claimHeardInUserMode;
@@ -548,8 +538,7 @@ ZTEST_USER(ZephyrClientServer, test_address_claims_are_reported)
     zassert_equal(EXPECT_USER_MODE, claimHeardInUserMode.load(), "receiver thread");
 }
 
-/* An interface that wants an address which another node holds takes another. It is the
- * setup that binds it, while another node keeps claiming 0x30: see testSetup. */
+/* Bound in the setup, while another node keeps claiming 0x30: see testSetup */
 K_THREAD_STACK_DEFINE(otherNodeStack, 2048);
 static __noinit k_thread otherNodeThread;
 static std::atomic<bool> otherNodeStop;
@@ -599,7 +588,6 @@ ZTEST_USER(ZephyrClientServer, test_subscription_lifecycle)
         bool subscribed;
         int arrived;
         {
-            /* it is the subscription's own thread that listens */
             static Shared<ThingSetZephyrCanSubscriptionTransport> room;
             Local<ThingSetZephyrCanSubscriptionTransport> subscription(
                 room, [] { return ThingSetZephyrCanSubscriptionTransport(clientInterface); });
@@ -695,7 +683,7 @@ ZTEST_USER(ZephyrClientServer, test_connect_fails_when_filters_exhausted)
     int count = 0;
 
     while (count < (int)ARRAY_SIZE(filterIds)) {
-        /* nothing is sent that passes them: the queue is only what a filter has to have */
+        /* nothing passes them: a filter has to have a queue */
         int id = can_add_rx_filter_msgq(canDevice, &claimFrames, &filter);
         if (id < 0) {
             break;
@@ -734,18 +722,14 @@ static void grantAccess(k_tid_t thread)
     }
 }
 
-/* Before each test, in the thread of the test, which is yet to leave supervisor mode */
+/* Runs in the test's thread, before it leaves supervisor mode */
 static void grantAccessToTest(void *)
 {
     grantAccess(k_current_get());
 }
 
-/*
- * The transport starts its threads when it is first used, in the mode of the thread
- * that uses it. The setup functions of the suites are called in supervisor mode, so
- * they hand what they have to do to a thread that is not, as an application does:
- * create the thread, give it access, start it.
- */
+/* Suite setup runs in supervisor mode, so it is handed to a user thread, as an application
+ * would: create, grant, start. The transport starts its threads in the mode of its first user. */
 static __noinit k_thread setupThread;
 K_THREAD_STACK_DEFINE(setupStack, TEST_THREAD_STACK_SIZE);
 
@@ -799,8 +783,8 @@ static void *testSetup(void)
 
 ZTEST_SUITE(ZephyrClientServer, NULL, testSetup, grantAccessToTest, NULL, NULL);
 
-/* Publishing on a bus where nothing is acknowledged must fail, after the time allowed
- * for a report frame, rather than block. More reports than can wait at once. */
+/* Publishing must fail after the report send timeout rather than block. More reports than
+ * can wait at once. */
 ZTEST_USER(ZephyrReports, test_report_fails_without_acknowledgement)
 {
 #if HAS_REAL_CONTROLLER
