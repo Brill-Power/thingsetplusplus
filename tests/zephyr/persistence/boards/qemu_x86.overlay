@@ -1,0 +1,6 @@
+/* The board has a simulated EEPROM */
+/ {
+	chosen {
+		thingset,eeprom = &eeprom0;
+	};
+};
