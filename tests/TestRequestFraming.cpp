@@ -14,7 +14,6 @@
 
 using namespace ThingSet;
 
-/// A request is whole when all of it is there, and partial at every length short of that
 static void expectWholeOnlyAtFullLength(const uint8_t *request, size_t length)
 {
     for (size_t i = 0; i < length; i++) {
@@ -123,8 +122,7 @@ TEST(RequestFraming, Forward)
     expectWholeOnlyAtFullLength(buffer, length + forwarded.getEncodedLength());
 }
 
-// update of the root: a map of indefinite length holding a list of indefinite length
-// and a text string in two pieces
+// an indefinite-length map holding an indefinite-length list and a text string in two pieces
 TEST(RequestFraming, IndefiniteLengths)
 {
     expectWholeOnlyAtFullLength({ 0x07, 0x00, 0xbf, 0x19, 0x03, 0x00, 0x9f, 0x01, 0x82, 0x02, 0x03, 0xff,
@@ -144,15 +142,13 @@ TEST(RequestFraming, NothingAtAllIsPartial)
     ASSERT_EQ(RequestExtent::partial, binaryRequestExtent(nullptr, 0));
 }
 
-// a string said to be longer than anything that will ever arrive is waited for; it is
-// for the receiver to give up on it
+// it is for the receiver to give up on it
 TEST(RequestFraming, StringOfAbsurdLengthIsPartial)
 {
     const uint8_t request[] = { 0x01, 0x7b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 'a' };
     ASSERT_EQ(RequestExtent::partial, binaryRequestExtent(request, sizeof(request)));
 }
 
-// what follows a whole request does not make it less whole
 TEST(RequestFraming, WholeWithMoreBehindIt)
 {
     const uint8_t request[] = { 0x01, 0x19, 0x03, 0x00, 0x0a, 0x0d };
@@ -193,8 +189,7 @@ TEST(RequestFraming, IndefiniteLengthIntegerIsUnknown)
     ASSERT_EQ(RequestExtent::unknown, binaryRequestExtent(request, sizeof(request)));
 }
 
-// nested more deeply than any decoder of requests takes: it is for the decoder to turn
-// it down, not to be waited for
+// for the decoder to turn down, not to be waited for
 TEST(RequestFraming, NestingBeyondAnyDecoderIsUnknown)
 {
     std::vector<uint8_t> request = { 0x07, 0x00 };
@@ -202,7 +197,6 @@ TEST(RequestFraming, NestingBeyondAnyDecoderIsUnknown)
     ASSERT_EQ(RequestExtent::unknown, binaryRequestExtent(request.data(), request.size()));
 }
 
-// nesting that a decoder takes is followed to its end
 TEST(RequestFraming, NestingWithinTheDecodersDepth)
 {
     std::vector<uint8_t> request = { 0x07, 0x00 };

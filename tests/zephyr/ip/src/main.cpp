@@ -154,13 +154,7 @@ ZTEST_USER(ZephyrIp, test_update_large_request)
     }
 }
 
-/*
- * TCP delivers bytes, not requests: a request may come in as many pieces as the network
- * and the client please. The tests below send requests piece by piece, over a socket
- * of their own.
- */
-
-/* A connection to the server over which the test sends what it likes */
+/* A raw TCP connection to the server */
 class RawClient
 {
 private:
@@ -189,9 +183,8 @@ public:
         return zsock_send(_socket, data, length, 0) == (ssize_t)length;
     }
 
-    /* The number of bytes received, 0 if the server closed the connection, -EAGAIN if
-     * nothing came in time. It does not wait in the kernel, which would take memory
-     * from the resource pool of the thread. */
+    /* Returns the number of bytes, 0 if the server closed the connection, -EAGAIN on
+     * timeout. Polls: waiting in the kernel would take memory from the resource pool. */
     int receive(uint8_t *buffer, size_t size, int timeoutMs)
     {
         for (int waited = 0;; waited += 10) {
@@ -210,11 +203,10 @@ public:
     }
 };
 
-/* More than the test waits for a response: the time the server gives a request to
- * arrive in full is well within it */
+/* longer than the server waits for a request to arrive in full */
 #define RESPONSE_TIMEOUT_MS (CONFIG_THINGSET_PLUS_PLUS_SOCKET_SERVER_REQUEST_TIMEOUT + 1000)
 
-/* An update of the large array, as a client encodes it. Returns its length. */
+/* Returns its length */
 template <size_t Elements>
 static size_t encodeLargeUpdate(uint8_t *request, size_t size, const std::array<float, Elements> &values)
 {
@@ -227,7 +219,6 @@ static size_t encodeLargeUpdate(uint8_t *request, size_t size, const std::array<
 
 static uint8_t rawRequest[2048];
 
-/* That the server is still there for the next client */
 static void expectServerAnswers()
 {
     ThingSetSocketClientTransport transport(SERVER_ADDRESS);
@@ -238,8 +229,6 @@ static void expectServerAnswers()
     zassert_equal(24.0f, value);
 }
 
-/* A request that arrives in two or three pieces, some time apart, is handled once, when
- * all of it is there */
 ZTEST_USER(ZephyrIp, test_request_in_pieces)
 {
     RawClient client;
@@ -282,8 +271,7 @@ ZTEST_USER(ZephyrIp, test_request_in_pieces)
     }
 }
 
-/* A request that is not a binary one is handed on as it comes, without a wait for more
- * of it: nothing says where it would end */
+/* Nothing says where a request that is not binary would end */
 ZTEST_USER(ZephyrIp, test_request_that_is_not_binary_is_not_waited_for)
 {
     RawClient client;
@@ -296,8 +284,7 @@ ZTEST_USER(ZephyrIp, test_request_that_is_not_binary_is_not_waited_for)
                  >= 1);
 }
 
-/* Of a request that never arrives in full nothing is handled. The client is told so and
- * the connection is closed, as there is no telling where its next request would start. */
+/* The client is told and the connection closed: no telling where its next request starts */
 ZTEST_USER(ZephyrIp, test_request_never_finished)
 {
     LargeArray before;
@@ -325,7 +312,6 @@ ZTEST_USER(ZephyrIp, test_request_never_finished)
     expectServerAnswers();
 }
 
-/* Nor is anything handled of a request that is longer than the server has room for */
 ZTEST_USER(ZephyrIp, test_request_longer_than_the_receive_buffer)
 {
     LargeArray before;
@@ -354,8 +340,7 @@ ZTEST_USER(ZephyrIp, test_request_longer_than_the_receive_buffer)
     expectServerAnswers();
 }
 
-/* A client that has gone leaves its place to the next: more clients, one after
- * another, than the server takes at once. */
+/* More clients, one after another, than the server takes at once */
 ZTEST_USER(ZephyrIp, test_clients_one_after_another)
 {
     for (int i = 0; i < THINGSET_SERVER_MAX_CLIENTS + 4; i++) {
