@@ -17,6 +17,7 @@ extern "C" {
 #include <thingset++/can/zephyr/thingset_can_access.h>
 #include <zephyr/drivers/can.h>
 #include <zephyr/ztest.h>
+#include <zephyr/ztest_error_hook.h>
 
 using namespace ThingSet::Can::Zephyr;
 
@@ -254,6 +255,37 @@ ZTEST_USER(ZephyrUserspaceCanThreads, test_listener_threads)
 
         can_listener_stop(id);
     }
+}
+
+/*
+ * What the call in supervisor mode is for: a user thread that has not been given the use
+ * of the transport is ended by the kernel at its first attempt to use it.
+ */
+static __noinit struct k_thread uninvitedThread;
+K_THREAD_STACK_DEFINE(uninvitedStack, 2048);
+/* 1 once the thread is about to use the transport, 2 if it got past that */
+static volatile int uninvitedReached;
+
+static void uninvited(void *, void *, void *)
+{
+    /* the fault to come is this thread's, and expected */
+    ztest_set_fault_valid(true);
+    can_frame frame = testFrame();
+    uninvitedReached = 1;
+    (void)can_sender_send(canDevice, &frame, K_MSEC(100));
+    uninvitedReached = 2;
+}
+
+ZTEST(ZephyrUserspaceCanThreads, test_thread_without_access_is_ended)
+{
+    uninvitedReached = 0;
+    /* of the priority of the threads of the transport, so that it is not turned away
+     * for its priority, and with no call of thingset_can_grant_access() for it */
+    k_thread_create(&uninvitedThread, uninvitedStack, K_THREAD_STACK_SIZEOF(uninvitedStack), uninvited, nullptr,
+                    nullptr, nullptr, K_PRIO_PREEMPT(CONFIG_THINGSET_PLUS_PLUS_CAN_SENDER_THREAD_PRIORITY), K_USER,
+                    K_NO_WAIT);
+    zassert_ok(k_thread_join(&uninvitedThread, K_SECONDS(2)), "the thread is still there");
+    zassert_equal(1, uninvitedReached, "the thread used the transport without having been given it");
 }
 
 ZTEST_SUITE(ZephyrUserspaceCanThreads, NULL, setup, grantAccess, NULL, NULL);
