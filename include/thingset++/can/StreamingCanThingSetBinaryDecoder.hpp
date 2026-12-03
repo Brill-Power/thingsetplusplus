@@ -27,7 +27,7 @@ public:
     {}
 
 protected:
-    void getBuffer(const Frame &message, const uint8_t **buffer, size_t *length) const
+    void getBuffer(const Frame &message, const uint8_t **buffer, size_t *length) const override
     {
         *buffer = message.getData();
         *length = message.getLength();

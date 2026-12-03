@@ -26,6 +26,13 @@
 
 #define ISOTP_4BIT_SF_MAX_CAN_DL 8
 
+/** A one-shot timeout of a transfer, checked by the ISO-TP thread */
+struct isotp_fast_timer
+{
+    atomic_t active;   /**< set while the timeout is running */
+    uint32_t deadline; /**< in ticks of uptime, modulo 2^32 */
+};
+
 /**
  * Internal send context. Used to manage the transmission of a single
  * message greater than 1 CAN frame in size.
@@ -35,8 +42,9 @@ struct isotp_fast_send_ctx
     sys_snode_t node;               /**< linked list node in @ref isotp_send_ctx_list */
     struct isotp_fast_ctx *ctx;     /**< pointer to bound context */
     struct isotp_fast_addr tx_addr; /**< Address used on sent message frames */
-    struct k_work work;
-    struct k_timer timer;          /**< handles timeouts */
+    atomic_t in_use;                /**< set while the context is allocated */
+    atomic_t work_pending;          /**< set when the state machine is due to run in the ISO-TP thread */
+    struct isotp_fast_timer timer; /**< handles timeouts */
     struct k_sem sem;              /**< used to ensure CF frames are sent in order */
     const uint8_t *data;           /**< source message buffer */
     uint16_t rem_len : 12;         /**< length of buffer; max len 4095 */
@@ -46,7 +54,6 @@ struct isotp_fast_send_ctx
     uint8_t wft;
     uint8_t bs;
     uint8_t sn : 4; /**< sequence number; overflows at 4 bits per spec */
-    uint8_t backlog;
     uint8_t stmin;
     /**
      * Number of outstanding can_send() completion callbacks that hold a
@@ -66,8 +73,9 @@ struct isotp_fast_recv_ctx
     sys_snode_t node;               /**< linked list node in @ref isotp_recv_ctx_list */
     struct isotp_fast_ctx *ctx;     /**< pointer to bound context */
     struct isotp_fast_addr rx_addr; /**< Address on received frames */
-    struct k_work work;
-    struct k_timer timer;   /**< handles timeouts */
+    atomic_t in_use;                /**< set while the context is allocated */
+    atomic_t work_pending;          /**< set when the state machine is due to run in the ISO-TP thread */
+    struct isotp_fast_timer timer; /**< handles timeouts */
     struct net_buf *buffer; /**< head node of buffer */
     struct net_buf *frag;   /**< current fragment */
 #ifdef ISOTP_FAST_RECEIVE_QUEUE

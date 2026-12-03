@@ -6,6 +6,30 @@ endif()
 
 zephyr_library_named("thingset++")
 
+# Strict diagnostics for the library and its Zephyr tests, not for applications. They
+# land after Zephyr's flags, so a check that Zephyr turns off can be turned back on.
+add_library(thingset_strict_interface INTERFACE)
+target_compile_options(thingset_strict_interface INTERFACE
+    -Wextra
+    # Parts of -Wextra that fire inside Zephyr headers (shell.h)
+    -Wno-missing-field-initializers
+    -Wno-cast-function-type
+    # Part of -Wextra; not adopted (yet)
+    -Wno-unused-parameter
+    -Wshadow
+    -Wduplicated-cond
+    -Wlogical-op
+    -Wnull-dereference
+    -Wimplicit-fallthrough
+    -Wformat=2
+    -Walloca
+    # Zephyr's baseline turns this one off
+    -Wunused-but-set-variable
+    "$<$<COMPILE_LANGUAGE:C>:-Wmissing-prototypes;-Wold-style-definition;-Wjump-misses-init;-Wpointer-sign>"
+    "$<$<COMPILE_LANGUAGE:CXX>:-Woverloaded-virtual;-Wsuggest-override;-Wno-psabi>"
+)
+target_link_libraries(thingset++ PRIVATE thingset_strict_interface)
+
 set(CMAKE_CXX_STANDARD 20)
 
 get_filename_component(THINGSET_BASE ${CMAKE_CURRENT_SOURCE_DIR} DIRECTORY)

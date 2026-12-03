@@ -3,6 +3,7 @@ menuconfig ISOTP_FAST
 	depends on CAN
 	depends on ISOTP
 	select EVENTS
+	select POLL
 
 if ISOTP_FAST
 
@@ -55,6 +56,40 @@ config ISOTP_FAST_TX_BUF_COUNT
 	default 4
 	help
 	  This broadly implies the max number of simultaneous transmissions.
+
+config ISOTP_FAST_MAX_BINDINGS
+	int "Max number of bound contexts"
+	default 4
+	help
+	  Max number of contexts that can be bound (isotp_fast_bind) at the
+	  same time. Each one has a queue of ISOTP_FAST_RX_QUEUE_DEPTH CAN
+	  frames, and needs one of the CAN controller's RX filters.
+
+config ISOTP_FAST_RX_QUEUE_DEPTH
+	int "Depth of the queues of received CAN frames"
+	default 12
+	help
+	  Number of received CAN frames that can wait, per bound context, for
+	  the ISO-TP thread to process them. Frames that arrive while the
+	  queue is full are lost, so this should exceed the block size by
+	  enough to cover the frames of other transfers to the same context.
+
+config ISOTP_FAST_THREAD_STACK_SIZE
+	int "Stack size of the ISO-TP thread"
+	default 2048
+	help
+	  The thread runs the ISO-TP state machines and, from them, the
+	  callbacks given to isotp_fast_bind: whatever handles a received
+	  message runs on this stack, so size it for that.
+
+config ISOTP_FAST_THREAD_PRIORITY
+	int "Priority of the ISO-TP thread"
+	default 5
+	range 0 NUM_PREEMPT_PRIORITIES
+	help
+	  Preemptible priority of the thread that processes received CAN
+	  frames and runs the ISO-TP state machines. It only runs when there
+	  is something for it to do.
 
 config ISOTP_FAST_PER_FRAME_DISPATCH
 	bool "Per-frame dispatch"

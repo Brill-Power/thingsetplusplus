@@ -11,26 +11,21 @@ namespace ThingSet::Logging {
 LOG_MODULE_DECLARE(thingsetplusplus, CONFIG_THINGSET_PLUS_PLUS_LOG_LEVEL);
 }
 
-#define LOG_DEBUG(...) \
+/* Zephyr's logging macros declare locals (_options, _mode, ...) that -Wshadow reports
+ * when a class has members of the same name. */
+#define THINGSET_ZEPHYR_LOG(statement) \
     { \
         using namespace ThingSet::Logging; \
-        LOG_DBG(__VA_ARGS__); \
+        _Pragma("GCC diagnostic push") \
+        _Pragma("GCC diagnostic ignored \"-Wshadow\"") \
+        statement; \
+        _Pragma("GCC diagnostic pop") \
     }
-#define LOG_INFO(...) \
-    { \
-        using namespace ThingSet::Logging; \
-        LOG_INF(__VA_ARGS__); \
-    }
-#define LOG_WARN(...) \
-    { \
-        using namespace ThingSet::Logging; \
-        LOG_WRN(__VA_ARGS__); \
-    }
-#define LOG_ERROR(...) \
-    { \
-        using namespace ThingSet::Logging; \
-        LOG_ERR(__VA_ARGS__); \
-    }
+
+#define LOG_DEBUG(...) THINGSET_ZEPHYR_LOG(LOG_DBG(__VA_ARGS__))
+#define LOG_INFO(...)  THINGSET_ZEPHYR_LOG(LOG_INF(__VA_ARGS__))
+#define LOG_WARN(...)  THINGSET_ZEPHYR_LOG(LOG_WRN(__VA_ARGS__))
+#define LOG_ERROR(...) THINGSET_ZEPHYR_LOG(LOG_ERR(__VA_ARGS__))
 
 template <typename ... T>
 void LOG_SMART(T... args)

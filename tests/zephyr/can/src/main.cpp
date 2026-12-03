@@ -7,6 +7,7 @@
 
 #include <thingset++/can/zephyr/ThingSetZephyrCanClientTransport.hpp>
 #include <thingset++/can/zephyr/ThingSetZephyrCanServerTransport.hpp>
+#include <thingset++/can/zephyr/ThingSetZephyrCanSubscriptionTransport.hpp>
 #include <thingset++/ThingSetClient.hpp>
 #include <thingset++/ThingSetServer.hpp>
 #include <thingset++/ThingSetFunction.hpp>
@@ -25,8 +26,8 @@ std::array<uint8_t, 1024> clientRxBuffer;
 std::array<uint8_t, 1024> clientTxBuffer;
 ThingSetZephyrCanInterface serverInterface(canDevice);
 ThingSetZephyrCanInterface clientInterface(canDevice);
-ThingSetZephyrCanServerTransport serverTransport(serverInterface, serverRxBuffer, serverTxBuffer);
-ThingSetZephyrCanClientTransport clientTransport(clientInterface, 0x01, clientRxBuffer, clientTxBuffer);
+ThingSetZephyrCanServerTransport canServerTransport(serverInterface, serverRxBuffer, serverTxBuffer);
+ThingSetZephyrCanClientTransport canClientTransport(clientInterface, 0x01, clientRxBuffer, clientTxBuffer);
 
 ThingSetReadWriteProperty<float> totalVoltage { 0x300, 0, "totalVoltage", 24.0f };
 
@@ -34,11 +35,65 @@ ThingSetReadWriteProperty<uint32_t, Subset::persisted> identifier { 0x20, 0, "id
 
 ThingSetUserFunction<0x1000, 0x0, "xAddNumber", int, int, int> doSomething([](auto x, auto y) { return x + y; });
 
+/* Big enough that a message carrying it does not fit in a single ISO-TP frame, nor
+ * in a single flow-control block (8 consecutive frames of at most 63 bytes): 150
+ * floats encode to 750 bytes, i.e. a first frame and 12 consecutive frames. */
+using LargeArray = std::array<float, 150>;
+ThingSetReadWriteProperty<LargeArray> largeArray { 0x400, 0, "largeArray" };
+
+#ifdef CONFIG_ARCH_POSIX
+#define TEST_THREAD_STACK_SIZE CONFIG_ARCH_POSIX_RECOMMENDED_STACK_SIZE
+#else
+#define TEST_THREAD_STACK_SIZE 8192
+#endif
+
 k_thread serverThread;
-K_THREAD_STACK_DEFINE(serverStack, CONFIG_ARCH_POSIX_RECOMMENDED_STACK_SIZE);
+K_THREAD_STACK_DEFINE(serverStack, TEST_THREAD_STACK_SIZE);
 
 k_thread clientThread;
-K_THREAD_STACK_DEFINE(clientStack, CONFIG_ARCH_POSIX_RECOMMENDED_STACK_SIZE);
+K_THREAD_STACK_DEFINE(clientStack, TEST_THREAD_STACK_SIZE);
+
+/* Reports and control messages are received on the same (loopback) bus that they are
+ * sent on. The subscriptions are made once, in the setup of the ZephyrReports suite:
+ * their listener threads run for as long as the transports exist. */
+ThingSetZephyrCanSubscriptionTransport reportSubscription(clientInterface);
+ThingSetZephyrCanControlSubscriptionTransport controlSubscription(clientInterface);
+
+struct Received
+{
+    k_sem arrived;
+    uint8_t source;
+    bool decoded;
+    bool hasVoltage;
+    float voltage;
+    bool hasArray;
+    LargeArray array;
+};
+
+static Received report;
+static Received control;
+
+/* Decodes into the Received rather than, as ThingSetListener does, into the node
+ * with the reported ID: on a single node that is the very property being published. */
+static void receive(Received &received, const Can::CanID &sender, ThingSetBinaryDecoder &decoder)
+{
+    uint16_t subset;
+    received.source = sender.getSource();
+    received.hasVoltage = false;
+    received.hasArray = false;
+    received.decoded = decoder.decode(&subset) && decoder.decodeMap<uint16_t>([&](uint16_t &id) {
+        if (id == 0x300) {
+            received.hasVoltage = true;
+            return decoder.decode(&received.voltage);
+        }
+        if (id == 0x400) {
+            received.hasArray = true;
+            return decoder.decode(&received.array);
+        }
+        return false;
+    });
+    k_sem_give(&received.arrived);
+}
 
 k_sem serverStarted;
 k_sem serverCompleted;
@@ -47,7 +102,7 @@ k_sem clientCompleted;
 static void runServer(void *, void *, void *)
 {
     LOG_INF("Server starting up");
-    auto server = ThingSetServerBuilder::build(serverTransport);
+    auto server = ThingSetServerBuilder::build(canServerTransport);
     server.listen();
     k_sem_give(&serverStarted);
     k_sem_take(&clientCompleted, K_FOREVER);
@@ -86,7 +141,7 @@ ZTEST(ZephyrClientServer, test_name) \
         LOG_INF("Creating client"); \
         std::array<uint8_t, 1024> localRxBuffer; \
         std::array<uint8_t, 1024> localTxBuffer; \
-        ThingSetClient client(clientTransport, localRxBuffer, localTxBuffer); \
+        ThingSetClient client(canClientTransport, localRxBuffer, localTxBuffer); \
         zassert_true(client.connect()); \
         LOG_INF("Client connected"); \
 \
@@ -96,6 +151,9 @@ ZTEST(ZephyrClientServer, test_name) \
     }); \
 \
     k_sem_take(&serverCompleted, K_FOREVER); \
+    /* the thread objects are reused by the next test */ \
+    k_thread_join(&clientThread, K_FOREVER); \
+    k_thread_join(&serverThread, K_FOREVER); \
 }
 
 ZCLIENT_SERVER_TEST(test_get_float,
@@ -122,6 +180,129 @@ ZCLIENT_SERVER_TEST(test_update,
     zassert_equal(ThingSetStatusCode::changed, result.code());
     k_sleep(K_MSEC(100)); // `update` is async or something
     zassert_equal(25.0f, totalVoltage.getValue());
+)
+
+/* Repeated, so that ISO-TP contexts are released and reused */
+ZCLIENT_SERVER_TEST(test_get_multi_frame_response,
+    for (int round = 0; round < 5; round++) {
+        for (size_t i = 0; i < largeArray.size(); i++) {
+            largeArray[i] = 0.5f * i + round;
+        }
+        LargeArray values {};
+        int64_t start = k_uptime_get();
+        auto result = client.get(0x400, values);
+        LOG_INF("round %d: result.code: 0x%x after %d ms", round, result.code(), (int)(k_uptime_get() - start));
+        zassert_true(result.success());
+        zassert_equal(ThingSetStatusCode::content, result.code());
+        for (size_t i = 0; i < values.size(); i++) {
+            zassert_equal(0.5f * i + round, values[i], "round %d: element %d differs", round, (int)i);
+        }
+    }
+)
+
+ZCLIENT_SERVER_TEST(test_update_multi_frame_request,
+    for (int round = 0; round < 5; round++) {
+        LargeArray values;
+        for (size_t i = 0; i < values.size(); i++) {
+            values[i] = 0.25f * i - round;
+        }
+        int64_t start = k_uptime_get();
+        auto result = client.update("largeArray", values);
+        LOG_INF("round %d: result.code: 0x%x after %d ms", round, result.code(), (int)(k_uptime_get() - start));
+        zassert_true(result.success());
+        zassert_equal(ThingSetStatusCode::changed, result.code());
+        k_sleep(K_MSEC(100)); // as for test_update
+        for (size_t i = 0; i < values.size(); i++) {
+            zassert_equal(values[i], largeArray[i], "round %d: element %d differs", round, (int)i);
+        }
+    }
+)
+
+/* A report that fits in one frame of the multi-frame report protocol */
+ZTEST(ZephyrReports, test_report_round_trip)
+{
+    auto server = ThingSetServerBuilder::build(canServerTransport);
+    for (int round = 0; round < 5; round++) {
+        totalVoltage = 30.5f + round;
+        k_sem_reset(&report.arrived);
+        zassert_true(server.publish(totalVoltage));
+        zassert_ok(k_sem_take(&report.arrived, K_SECONDS(1)), "round %d: no report received", round);
+        zassert_true(report.decoded);
+        zassert_equal(0x01, report.source, "report from 0x%x", report.source);
+        zassert_true(report.hasVoltage);
+        zassert_false(report.hasArray);
+        zassert_equal(30.5f + round, report.voltage);
+    }
+    totalVoltage = 24.0f;
+}
+
+/* A report that is spread over many frames and reassembled by the subscriber */
+ZTEST(ZephyrReports, test_report_multi_frame_round_trip)
+{
+    auto server = ThingSetServerBuilder::build(canServerTransport);
+    for (int round = 0; round < 5; round++) {
+        for (size_t i = 0; i < largeArray.size(); i++) {
+            largeArray[i] = 0.125f * i + round;
+        }
+        totalVoltage = 40.0f + round;
+        k_sem_reset(&report.arrived);
+        int64_t start = k_uptime_get();
+        zassert_true(server.publish(largeArray, totalVoltage));
+        zassert_ok(k_sem_take(&report.arrived, K_SECONDS(2)), "round %d: no report received", round);
+        LOG_INF("round %d: report received after %d ms", round, (int)(k_uptime_get() - start));
+        zassert_true(report.decoded);
+        zassert_equal(0x01, report.source, "report from 0x%x", report.source);
+        zassert_true(report.hasArray);
+        zassert_true(report.hasVoltage);
+        zassert_equal(40.0f + round, report.voltage);
+        for (size_t i = 0; i < report.array.size(); i++) {
+            zassert_equal(0.125f * i + round, report.array[i], "round %d: element %d differs", round, (int)i);
+        }
+    }
+    totalVoltage = 24.0f;
+}
+
+/* A control message (single-frame report) */
+ZTEST(ZephyrReports, test_control_round_trip)
+{
+    for (int round = 0; round < 5; round++) {
+        totalVoltage = 50.25f + round;
+        k_sem_reset(&control.arrived);
+        zassert_true(canServerTransport.sendControl(totalVoltage));
+        zassert_ok(k_sem_take(&control.arrived, K_SECONDS(1)), "round %d: no control message received", round);
+        zassert_true(control.decoded);
+        zassert_equal(0x01, control.source, "control message from 0x%x", control.source);
+        zassert_true(control.hasVoltage);
+        zassert_equal(50.25f + round, control.voltage);
+    }
+    totalVoltage = 24.0f;
+}
+
+/* The transfer has to time out and free its context: more rounds than send contexts */
+static std::array<uint8_t, 64> unansweredTransportRx;
+static std::array<uint8_t, 1024> unansweredTransportTx;
+static std::array<uint8_t, 64> unansweredClientRx;
+static std::array<uint8_t, 1024> unansweredClientTx;
+
+ZCLIENT_SERVER_TEST(test_multi_frame_request_to_absent_node,
+    LargeArray values {};
+    for (int round = 0; round < 6; round++) {
+        ThingSetZephyrCanClientTransport absentTransport(clientInterface, 0x55, unansweredTransportRx,
+                                                         unansweredTransportTx);
+        ThingSetClient absentClient(absentTransport, unansweredClientRx, unansweredClientTx);
+        zassert_true(absentClient.connect());
+        int64_t start = k_uptime_get();
+        auto absentResult = absentClient.update(0x400, values);
+        int elapsed = (int)(k_uptime_get() - start);
+        LOG_INF("round %d: result.code: 0x%x after %d ms", round, absentResult.code(), elapsed);
+        zassert_false(absentResult.success(), "update of an absent node must not succeed");
+        zassert_true(elapsed >= 900 && elapsed <= 1500, "round %d: gave up after %d ms", round, elapsed);
+    }
+
+    int value;
+    auto result = client.exec(0x1000, &value, 2, 3);
+    zassert_true(result.success(), "shared client must still work");
+    zassert_equal(5, value);
 )
 
 /* Transport lifecycle: repeatedly create a client to a node that never
@@ -234,3 +415,18 @@ static void *testSetup(void)
 }
 
 ZTEST_SUITE(ZephyrClientServer, NULL, testSetup, NULL, NULL, NULL);
+
+/* Each subscription holds a hardware RX filter for good, and a controller may have as
+ * few as eight (STM32H7 FDCAN, extended IDs), which the interfaces, the server and the
+ * client tests above already need. Hence a suite of their own: suites run in
+ * alphabetical order, so this one subscribes after the client transports have gone. */
+static void *reportsSetup(void)
+{
+    k_sem_init(&report.arrived, 0, 1);
+    k_sem_init(&control.arrived, 0, 1);
+    zassert_true(reportSubscription.subscribe([](auto &sender, auto &decoder) { receive(report, sender, decoder); }));
+    zassert_true(controlSubscription.subscribe([](auto &sender, auto &decoder) { receive(control, sender, decoder); }));
+    return nullptr;
+}
+
+ZTEST_SUITE(ZephyrReports, NULL, reportsSetup, NULL, NULL, NULL);
