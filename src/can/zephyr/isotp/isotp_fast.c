@@ -657,7 +657,7 @@ static void receive_state_machine(struct isotp_fast_recv_ctx *rctx)
             break;
 
         case ISOTP_RX_STATE_PROCESS_FF:
-            LOG_DBG("SM process FF. Length to come: %d", rctx->rem_len);
+            LOG_DBG("SM process FF. Remaining length: %d", rctx->rem_len);
             if (rctx->ctx->opts->bs == 0
                 && rctx->rem_len > CONFIG_ISOTP_FAST_RX_MAX_PACKET_COUNT * (CAN_MAX_DLEN - 1))
             {
