@@ -540,7 +540,7 @@ static inline uint32_t receive_get_sf_length(uint8_t *data, int *index)
     return len;
 }
 
-/* Runs in the sender thread: only leaves word for the state machine */
+/* Runs in the sender thread: only marks the state machine as due to run */
 static void receive_can_tx(int error, void *arg)
 {
     struct isotp_fast_recv_ctx *rctx = (struct isotp_fast_recv_ctx *)arg;
@@ -1206,7 +1206,7 @@ static void process_frame(struct isotp_fast_ctx *ctx, struct can_frame *frame)
     }
 }
 
-/* Runs in the sender thread: only leaves word for the state machine */
+/* Runs in the sender thread: only marks the state machine as due to run */
 static void send_can_tx_callback(int error, void *arg)
 {
     struct isotp_fast_send_ctx *sctx = arg;
