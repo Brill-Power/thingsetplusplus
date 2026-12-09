@@ -40,9 +40,11 @@ static inline bool isotp_fast_addr_equal(struct isotp_fast_addr *left,
 static struct isotp_fast_send_ctx send_ctxs[CONFIG_ISOTP_FAST_TX_BUF_COUNT];
 static struct isotp_fast_recv_ctx recv_ctxs[CONFIG_ISOTP_FAST_RX_BUF_COUNT];
 
-/* Guards the lists of transfers of the bound contexts, which isotp_fast_send() adds to
- * from the caller's thread. Never held while a callback runs. */
-static K_MUTEX_DEFINE(ctx_lock);
+/* Guards isotp_send_ctx_list of every bound context. The ISO-TP thread and the callers of
+ * isotp_fast_send() both change them. Never held while a callback runs. */
+static K_MUTEX_DEFINE(send_lists_lock);
+/* Guards isotp_recv_ctx_list of every bound context. Never held while a callback runs. */
+static K_MUTEX_DEFINE(recv_lists_lock);
 
 /* Tells the ISO-TP thread that the state machine of some context is due to run */
 static K_SEM_DEFINE(work_sem, 0, 1);
@@ -236,17 +238,17 @@ static int get_send_ctx(struct isotp_fast_ctx *ctx, struct isotp_fast_addr tx_ad
 {
     struct isotp_fast_send_ctx *context;
 
-    k_mutex_lock(&ctx_lock, K_FOREVER);
+    k_mutex_lock(&send_lists_lock, K_FOREVER);
     SYS_SLIST_FOR_EACH_CONTAINER(&ctx->isotp_send_ctx_list, context, node)
     {
         if (isotp_fast_addr_equal(&context->tx_addr, &tx_addr)) {
             LOG_DBG("Found existing send context for recipient %x", tx_addr.ext_id);
             *sctx = context;
-            k_mutex_unlock(&ctx_lock);
+            k_mutex_unlock(&send_lists_lock);
             return 0;
         }
     }
-    k_mutex_unlock(&ctx_lock);
+    k_mutex_unlock(&send_lists_lock);
 
     if (create_if_not_found) {
         context = alloc_send_ctx();
@@ -262,9 +264,9 @@ static int get_send_ctx(struct isotp_fast_ctx *ctx, struct isotp_fast_addr tx_ad
         context->error = 0;
         atomic_clear(&context->pending_cb);
         timer_stop(&context->timer);
-        k_mutex_lock(&ctx_lock, K_FOREVER);
+        k_mutex_lock(&send_lists_lock, K_FOREVER);
         sys_slist_append(&ctx->isotp_send_ctx_list, &context->node);
-        k_mutex_unlock(&ctx_lock);
+        k_mutex_unlock(&send_lists_lock);
         LOG_DBG("Created new send context for recipient %x", tx_addr.ext_id);
 
         return 0;
@@ -290,9 +292,9 @@ static inline void free_send_ctx(struct isotp_fast_send_ctx *sctx)
     struct isotp_fast_addr tx_addr = sctx->tx_addr;
     LOG_DBG("Freeing send context %x", tx_addr.ext_id);
     timer_stop(&sctx->timer);
-    k_mutex_lock(&ctx_lock, K_FOREVER);
+    k_mutex_lock(&send_lists_lock, K_FOREVER);
     sys_slist_find_and_remove(&sctx->ctx->isotp_send_ctx_list, &sctx->node);
-    k_mutex_unlock(&ctx_lock);
+    k_mutex_unlock(&send_lists_lock);
     /* The sender thread may yet report on a frame of this transfer. The context is
      * only up for reuse once it has: whichever of the two comes last releases it. */
     atomic_set(&sctx->retired, 1);
@@ -307,9 +309,9 @@ static inline void free_recv_ctx(struct isotp_fast_recv_ctx *rctx)
     struct isotp_fast_addr rx_addr = rctx->rx_addr;
     LOG_DBG("Freeing receive context %x", rx_addr.ext_id);
     timer_stop(&rctx->timer);
-    k_mutex_lock(&ctx_lock, K_FOREVER);
+    k_mutex_lock(&recv_lists_lock, K_FOREVER);
     sys_slist_find_and_remove(&rctx->ctx->isotp_recv_ctx_list, &rctx->node);
-    k_mutex_unlock(&ctx_lock);
+    k_mutex_unlock(&recv_lists_lock);
 #ifdef ISOTP_FAST_RECEIVE_QUEUE
     /* the buffers that were read are their reader's; those in the queue still, and the
      * one being filled, are freed here */
@@ -386,7 +388,7 @@ static int get_recv_ctx(struct isotp_fast_ctx *ctx, struct isotp_fast_addr rx_ad
     struct isotp_fast_recv_ctx *context;
     struct isotp_fast_recv_ctx *found = NULL;
 
-    k_mutex_lock(&ctx_lock, K_FOREVER);
+    k_mutex_lock(&recv_lists_lock, K_FOREVER);
     SYS_SLIST_FOR_EACH_CONTAINER(&ctx->isotp_recv_ctx_list, context, node)
     {
         if (isotp_fast_addr_equal(&context->rx_addr, &rx_addr)) {
@@ -394,7 +396,7 @@ static int get_recv_ctx(struct isotp_fast_ctx *ctx, struct isotp_fast_addr rx_ad
             break;
         }
     }
-    k_mutex_unlock(&ctx_lock);
+    k_mutex_unlock(&recv_lists_lock);
 
 #ifdef CONFIG_ISOTP_FAST_BLOCKING_RECEIVE
     if (found != NULL && recv_ctx_is_unclaimed(found)) {
@@ -454,9 +456,9 @@ static int get_recv_ctx(struct isotp_fast_ctx *ctx, struct isotp_fast_addr rx_ad
         LOG_DBG("Queue of length %d created", k_msgq_num_free_get(&context->recv_queue));
     #endif
         timer_stop(&context->timer);
-        k_mutex_lock(&ctx_lock, K_FOREVER);
+        k_mutex_lock(&recv_lists_lock, K_FOREVER);
         sys_slist_append(&ctx->isotp_recv_ctx_list, &context->node);
-        k_mutex_unlock(&ctx_lock);
+        k_mutex_unlock(&recv_lists_lock);
         LOG_DBG("Created new receive context %x", rx_addr.ext_id);
 
         return 0;
@@ -1531,22 +1533,46 @@ static struct isotp_fast_ctx orphanage = {
 static void orphan_send_ctx(struct isotp_fast_ctx *owner, struct isotp_fast_send_ctx *sctx)
 {
     LOG_WRN("Orphaning send context %x (outstanding CAN callback)", sctx->tx_addr.ext_id);
+    k_mutex_lock(&send_lists_lock, K_FOREVER);
     sys_slist_find_and_remove(&owner->isotp_send_ctx_list, &sctx->node);
     /* any later work run takes the TX_ERR path, which frees the context */
     send_report_error(sctx, ISOTP_N_ERROR);
     sctx->cb_arg = NULL;
     sctx->ctx = &orphanage;
     sys_slist_append(&orphanage.isotp_send_ctx_list, &sctx->node);
+    k_mutex_unlock(&send_lists_lock);
 }
 
 static void orphan_recv_ctx(struct isotp_fast_ctx *owner, struct isotp_fast_recv_ctx *rctx)
 {
     LOG_WRN("Orphaning receive context %x (outstanding CAN callback)", rctx->rx_addr.ext_id);
+    k_mutex_lock(&recv_lists_lock, K_FOREVER);
     sys_slist_find_and_remove(&owner->isotp_recv_ctx_list, &rctx->node);
     /* no state machine case handles UNBOUND: the context is inert */
     rctx->state = ISOTP_RX_STATE_UNBOUND;
     rctx->ctx = &orphanage;
     sys_slist_append(&orphanage.isotp_recv_ctx_list, &rctx->node);
+    k_mutex_unlock(&recv_lists_lock);
+}
+
+static struct isotp_fast_send_ctx *first_send_ctx(struct isotp_fast_ctx *ctx)
+{
+    struct isotp_fast_send_ctx *sctx;
+
+    k_mutex_lock(&send_lists_lock, K_FOREVER);
+    sctx = SYS_SLIST_PEEK_HEAD_CONTAINER(&ctx->isotp_send_ctx_list, sctx, node);
+    k_mutex_unlock(&send_lists_lock);
+    return sctx;
+}
+
+static struct isotp_fast_recv_ctx *first_recv_ctx(struct isotp_fast_ctx *ctx)
+{
+    struct isotp_fast_recv_ctx *rctx;
+
+    k_mutex_lock(&recv_lists_lock, K_FOREVER);
+    rctx = SYS_SLIST_PEEK_HEAD_CONTAINER(&ctx->isotp_recv_ctx_list, rctx, node);
+    k_mutex_unlock(&recv_lists_lock);
+    return rctx;
 }
 
 /*
@@ -1576,10 +1602,9 @@ int isotp_fast_unbind(struct isotp_fast_ctx *ctx)
     }
 #endif
 
+    /* each transfer leaves the list, freed or orphaned, until none is left */
     struct isotp_fast_recv_ctx *rctx;
-    struct isotp_fast_recv_ctx *rnext;
-    SYS_SLIST_FOR_EACH_CONTAINER_SAFE(&ctx->isotp_recv_ctx_list, rctx, rnext, node)
-    {
+    while ((rctx = first_recv_ctx(ctx)) != NULL) {
         timer_stop(&rctx->timer);
         cancel_recv_work(rctx);
         if (atomic_get(&rctx->pending_cb) == 0) {
@@ -1594,9 +1619,7 @@ int isotp_fast_unbind(struct isotp_fast_ctx *ctx)
     }
 
     struct isotp_fast_send_ctx *sctx;
-    struct isotp_fast_send_ctx *snext;
-    SYS_SLIST_FOR_EACH_CONTAINER_SAFE(&ctx->isotp_send_ctx_list, sctx, snext, node)
-    {
+    while ((sctx = first_send_ctx(ctx)) != NULL) {
         timer_stop(&sctx->timer);
         cancel_send_work(sctx);
         if (atomic_get(&sctx->pending_cb) == 0) {
@@ -1651,6 +1674,7 @@ int isotp_fast_recv(struct isotp_fast_ctx *ctx, struct can_filter sender, uint8_
 
         /* a message may be on its way, or may have arrived, already */
         struct isotp_fast_recv_ctx *rctx;
+        k_mutex_lock(&recv_lists_lock, K_FOREVER);
         SYS_SLIST_FOR_EACH_CONTAINER(&ctx->isotp_recv_ctx_list, rctx, node)
         {
             // TODO: handle extended addressing
@@ -1664,6 +1688,7 @@ int isotp_fast_recv(struct isotp_fast_ctx *ctx, struct can_filter sender, uint8_
                 break;
             }
         }
+        k_mutex_unlock(&recv_lists_lock);
 
         if (actx->rctx == NULL) {
             /* nothing yet, so wait for something to happen */
