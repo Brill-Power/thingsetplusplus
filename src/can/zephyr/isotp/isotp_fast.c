@@ -1302,6 +1302,19 @@ static inline int send_cf(struct isotp_fast_send_ctx *sctx)
     return ret;
 }
 
+/* The transfer is ended before it is reported, so that the callback can send to the same
+ * address again */
+static void finish_send(struct isotp_fast_send_ctx *sctx, int result)
+{
+    isotp_fast_send_callback_t sent_callback = sctx->ctx->sent_callback;
+    struct isotp_fast_addr tx_addr = sctx->tx_addr;
+    void *cb_arg = sctx->cb_arg;
+
+    sctx->state = ISOTP_TX_STATE_RESET;
+    free_send_ctx(sctx);
+    sent_callback(result, tx_addr, cb_arg);
+}
+
 static void send_state_machine(struct isotp_fast_send_ctx *sctx)
 {
     int ret;
@@ -1357,10 +1370,8 @@ static void send_state_machine(struct isotp_fast_send_ctx *sctx)
             break;
 
         case ISOTP_TX_ERR:
-            sctx->ctx->sent_callback(sctx->error, sctx->tx_addr, sctx->cb_arg);
             LOG_ERR("Aborting TX to %x due to error %d", sctx->tx_addr.ext_id, sctx->error);
-            sctx->state = ISOTP_TX_STATE_RESET;
-            free_send_ctx(sctx);
+            finish_send(sctx, sctx->error);
             break;
 
             /*
@@ -1381,9 +1392,7 @@ static void send_state_machine(struct isotp_fast_send_ctx *sctx)
             LOG_DBG("SM finish");
             timer_stop(&sctx->timer);
 
-            sctx->ctx->sent_callback(ISOTP_N_OK, sctx->tx_addr, sctx->cb_arg);
-            sctx->state = ISOTP_TX_STATE_RESET;
-            free_send_ctx(sctx);
+            finish_send(sctx, ISOTP_N_OK);
             break;
 
         default:
@@ -1624,8 +1633,7 @@ int isotp_fast_unbind(struct isotp_fast_ctx *ctx)
         cancel_send_work(sctx);
         if (atomic_get(&sctx->pending_cb) == 0) {
             cancel_send_work(sctx);
-            ctx->sent_callback(ISOTP_N_ERROR, sctx->tx_addr, sctx->cb_arg);
-            free_send_ctx(sctx);
+            finish_send(sctx, ISOTP_N_ERROR);
         }
         else {
             orphan_send_ctx(ctx, sctx);

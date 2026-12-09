@@ -663,6 +663,50 @@ ZTEST(isotp_fast_conformance, test_unbind_while_another_send_times_out)
                   (int)atomic_get(&unbind_sent_calls[1]));
 }
 
+static atomic_t resend_calls;
+static int resend_ret;
+
+static void resend_sent_handler(int result, struct isotp_fast_addr addr, void *arg)
+{
+    ARG_UNUSED(result);
+    ARG_UNUSED(arg);
+
+    if (atomic_inc(&resend_calls) == 0) {
+        resend_ret = isotp_fast_send(&ctx, random_data, DATA_SEND_LENGTH, addr, NULL);
+    }
+    k_sem_give(&send_compl_sem);
+}
+
+ZTEST(isotp_fast_conformance, test_send_from_sent_callback)
+{
+    struct frame_desired ff_frame;
+    int ret;
+
+    ff_frame.data[0] = FF_PCI_BYTE_1(DATA_SEND_LENGTH);
+    ff_frame.data[1] = FF_PCI_BYTE_2(DATA_SEND_LENGTH);
+    memcpy(&ff_frame.data[2], random_data, DATA_SIZE_FF);
+    ff_frame.length = CAN_DL;
+
+    isotp_fast_unbind(&ctx);
+    isotp_fast_bind(&ctx, can_dev, rx_addr, &fc_opts, isotp_fast_recv_handler, NULL,
+                    isotp_fast_recv_error_handler, resend_sent_handler);
+    atomic_clear(&resend_calls);
+    resend_ret = -1;
+
+    filter_id = add_rx_msgq(tx_can_id, CAN_EXT_ID_MASK);
+
+    k_sem_reset(&send_compl_sem);
+    ret = isotp_fast_send(&ctx, random_data, DATA_SEND_LENGTH, tx_addr, NULL);
+    zassert_equal(ret, ISOTP_N_OK, "Send returned %d", ret);
+    check_frame_series(&ff_frame, 1, &frame_msgq);
+
+    /* gets no flow control frame, so times out; its callback sends the message again */
+    ret = k_sem_take(&send_compl_sem, K_MSEC(BS_TIMEOUT_UPPER_MS));
+    zassert_equal(ret, 0, "Send complete callback not called");
+    zassert_equal(resend_ret, ISOTP_N_OK, "Send from the callback returned %d", resend_ret);
+    check_frame_series(&ff_frame, 1, &frame_msgq);
+}
+
 ZTEST(isotp_fast_conformance, test_receive_timeouts)
 {
     int ret;
