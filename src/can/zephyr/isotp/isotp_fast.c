@@ -233,46 +233,38 @@ static void queue_frag(struct isotp_fast_recv_ctx *rctx)
 }
 #endif
 
-static int get_send_ctx(struct isotp_fast_ctx *ctx, struct isotp_fast_addr tx_addr, bool create_if_not_found,
-                        struct isotp_fast_send_ctx **sctx)
+/* The transfer to an address, if there is one. To be called with send_lists_lock held. */
+static struct isotp_fast_send_ctx *find_send_ctx(struct isotp_fast_ctx *ctx, struct isotp_fast_addr tx_addr)
 {
     struct isotp_fast_send_ctx *context;
 
-    k_mutex_lock(&send_lists_lock, K_FOREVER);
     SYS_SLIST_FOR_EACH_CONTAINER(&ctx->isotp_send_ctx_list, context, node)
     {
         if (isotp_fast_addr_equal(&context->tx_addr, &tx_addr)) {
-            LOG_DBG("Found existing send context for recipient %x", tx_addr.ext_id);
-            *sctx = context;
-            k_mutex_unlock(&send_lists_lock);
-            return 0;
+            return context;
         }
     }
-    k_mutex_unlock(&send_lists_lock);
+    return NULL;
+}
 
-    if (create_if_not_found) {
-        context = alloc_send_ctx();
-        if (context == NULL) {
-            return ISOTP_NO_CTX_LEFT;
-        }
-        *sctx = context;
-        context->ctx = ctx;
-        context->tx_addr = tx_addr;
-        context->bs = ctx->opts->bs;
-        context->stmin = ctx->opts->stmin;
-        context->state = ISOTP_TX_SEND_FF;
-        context->error = 0;
-        atomic_clear(&context->pending_cb);
-        timer_stop(&context->timer);
-        k_mutex_lock(&send_lists_lock, K_FOREVER);
-        sys_slist_append(&ctx->isotp_send_ctx_list, &context->node);
-        k_mutex_unlock(&send_lists_lock);
-        LOG_DBG("Created new send context for recipient %x", tx_addr.ext_id);
+/* A transfer that is yet to be put on the list of its context */
+static struct isotp_fast_send_ctx *new_send_ctx(struct isotp_fast_ctx *ctx, struct isotp_fast_addr tx_addr)
+{
+    struct isotp_fast_send_ctx *context = alloc_send_ctx();
 
-        return 0;
-    } else {
-        return -ESRCH; // no such context, apparently
+    if (context == NULL) {
+        return NULL;
     }
+    context->ctx = ctx;
+    context->tx_addr = tx_addr;
+    context->bs = ctx->opts->bs;
+    context->stmin = ctx->opts->stmin;
+    context->state = ISOTP_TX_SEND_FF;
+    context->error = 0;
+    atomic_clear(&context->pending_cb);
+    timer_stop(&context->timer);
+    LOG_DBG("Created new send context for recipient %x", tx_addr.ext_id);
+    return context;
 }
 
 static void release_send_ctx(struct isotp_fast_send_ctx *sctx)
@@ -1200,7 +1192,10 @@ static void process_frame(struct isotp_fast_ctx *ctx, struct can_frame *frame)
         LOG_DBG("Got flow control frame from %x", frame->id);
         /* inbound flow control for a message we are currently transmitting */
         struct isotp_fast_send_ctx *sctx;
-        if (get_send_ctx(ctx, reply_addr, false, &sctx) != 0) {
+        k_mutex_lock(&send_lists_lock, K_FOREVER);
+        sctx = find_send_ctx(ctx, reply_addr);
+        k_mutex_unlock(&send_lists_lock);
+        if (sctx == NULL) {
             LOG_DBG("Ignoring flow control frame from %x", frame->id);
             return;
         }
@@ -1810,19 +1805,26 @@ int isotp_fast_send(struct isotp_fast_ctx *ctx, const uint8_t *data, size_t len,
 #endif
         frame.dlc = can_bytes_to_dlc(len + index);
         memcpy(&frame.data[index], data, len);
-        struct isotp_fast_send_ctx *context;
-        int ret = get_send_ctx(ctx, target_addr, true, &context);
-        if (ret) {
-            return ISOTP_NO_NET_BUF_LEFT;
-        }
-        context->cb_arg = cb_arg;
-        bool fresh = context->state == ISOTP_TX_SEND_FF;
+        /* The lock is held from the search of the list until the transfer is on it, or has
+         * the frame to its name: another thread can then neither add one for the same
+         * address nor see this one end in between. */
+        k_mutex_lock(&send_lists_lock, K_FOREVER);
+        struct isotp_fast_send_ctx *context = find_send_ctx(ctx, target_addr);
+        bool fresh = context == NULL;
         if (fresh) {
+            context = new_send_ctx(ctx, target_addr);
+            if (context == NULL) {
+                k_mutex_unlock(&send_lists_lock);
+                return ISOTP_NO_NET_BUF_LEFT;
+            }
             /* finished by the state machine once the sender has reported on the frame */
             context->state = ISOTP_TX_WAIT_BACKLOG;
+            sys_slist_append(&ctx->isotp_send_ctx_list, &context->node);
         }
+        context->cb_arg = cb_arg;
         atomic_inc(&context->pending_cb);
-        ret = can_sender_submit(ctx->can_dev, &frame, send_can_tx_callback, context);
+        k_mutex_unlock(&send_lists_lock);
+        int ret = can_sender_submit(ctx->can_dev, &frame, send_can_tx_callback, context);
         if (ret != 0) {
             /* no report will come for it */
             atomic_dec(&context->pending_cb);
@@ -1837,14 +1839,24 @@ int isotp_fast_send(struct isotp_fast_ctx *ctx, const uint8_t *data, size_t len,
         if (len > ISOTP_FAST_MAX_LEN) {
             return ISOTP_N_BUFFER_OVERFLW;
         }
-        struct isotp_fast_send_ctx *context;
-        int ret = get_send_ctx(ctx, target_addr, true, &context);
-        if (ret) {
-            return ISOTP_NO_NET_BUF_LEFT;
+        k_mutex_lock(&send_lists_lock, K_FOREVER);
+        struct isotp_fast_send_ctx *context = find_send_ctx(ctx, target_addr);
+        bool fresh = context == NULL;
+        if (fresh) {
+            context = new_send_ctx(ctx, target_addr);
+            if (context == NULL) {
+                k_mutex_unlock(&send_lists_lock);
+                return ISOTP_NO_NET_BUF_LEFT;
+            }
         }
         context->data = data;
         context->rem_len = len;
         context->cb_arg = cb_arg;
+        if (fresh) {
+            /* complete before the ISO-TP thread can find it */
+            sys_slist_append(&ctx->isotp_send_ctx_list, &context->node);
+        }
+        k_mutex_unlock(&send_lists_lock);
 
         set_send_work_pending(context);
     }
