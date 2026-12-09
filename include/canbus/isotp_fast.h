@@ -220,7 +220,8 @@ int isotp_fast_recv(struct isotp_fast_ctx *ctx, struct can_filter sender, uint8_
  * @param sent_cb_arg A pointer to data to be supplied to the callback
  *                    that will be invoked when the message is sent.
  *
- * @returns 0 on success.
+ * @returns 0 on success; -EBUSY if the message does not fit within a CAN
+ *          frame and one to the same recipient is still being sent.
  */
 int isotp_fast_send(struct isotp_fast_ctx *ctx, const uint8_t *data, size_t len,
                     const struct isotp_fast_addr target_addr, void *sent_cb_arg);
@@ -239,7 +240,7 @@ int isotp_fast_send(struct isotp_fast_ctx *ctx, const uint8_t *data, size_t len,
  * @param sent_cb_arg A pointer to data to be supplied to the callback
  *                    that will be invoked when the message is sent.
  *
- * @returns 0 on success.
+ * @returns 0 on success; -EBUSY as for @ref isotp_fast_send.
  */
 int isotp_fast_send_fixed(struct isotp_fast_ctx *ctx, const uint8_t *data, size_t len,
                           const uint8_t target_addr, void *sent_cb_arg);

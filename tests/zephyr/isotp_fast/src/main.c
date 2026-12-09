@@ -707,6 +707,48 @@ ZTEST(isotp_fast_conformance, test_send_from_sent_callback)
     check_frame_series(&ff_frame, 1, &frame_msgq);
 }
 
+ZTEST(isotp_fast_conformance, test_send_while_sending)
+{
+    struct frame_desired ff_frame, sf_frame;
+    int ret;
+
+    ff_frame.data[0] = FF_PCI_BYTE_1(DATA_SEND_LENGTH);
+    ff_frame.data[1] = FF_PCI_BYTE_2(DATA_SEND_LENGTH);
+    memcpy(&ff_frame.data[2], random_data, DATA_SIZE_FF);
+    ff_frame.length = CAN_DL;
+
+#ifdef CONFIG_CAN_FD_MODE
+    sf_frame.data[0] = (SF_PCI_TYPE << PCI_TYPE_POS);
+    sf_frame.data[1] = DATA_SIZE_SF;
+#else
+    sf_frame.data[0] = SF_PCI_BYTE_1;
+#endif
+    memcpy(&sf_frame.data[SF_LEN_BYTE], random_data, DATA_SIZE_SF);
+    sf_frame.length = CAN_MAX_DLEN;
+
+    filter_id = add_rx_msgq(tx_can_id, CAN_EXT_ID_MASK);
+
+    /* gets no flow control frame, so is in progress until it times out */
+    k_sem_reset(&send_compl_sem);
+    ret = isotp_fast_send(&ctx, random_data, DATA_SEND_LENGTH, tx_addr,
+                          INT_TO_POINTER(ISOTP_N_TIMEOUT_BS));
+    zassert_equal(ret, ISOTP_N_OK, "Send returned %d", ret);
+    check_frame_series(&ff_frame, 1, &frame_msgq);
+
+    ret = isotp_fast_send(&ctx, random_data, DATA_SEND_LENGTH, tx_addr,
+                          INT_TO_POINTER(ISOTP_N_OK));
+    zassert_equal(ret, -EBUSY, "Second send returned %d", ret);
+
+    /* a message of one frame still goes out */
+    ret = isotp_fast_send(&ctx, random_data, DATA_SIZE_SF, tx_addr, INT_TO_POINTER(ISOTP_N_OK));
+    zassert_equal(ret, ISOTP_N_OK, "Send of one frame returned %d", ret);
+    check_frame_series(&sf_frame, 1, &frame_msgq);
+
+    /* the first is reported with its own argument, which the handler checks */
+    ret = k_sem_take(&send_compl_sem, K_MSEC(BS_TIMEOUT_UPPER_MS));
+    zassert_equal(ret, 0, "Send complete callback not called");
+}
+
 ZTEST(isotp_fast_conformance, test_receive_timeouts)
 {
     int ret;

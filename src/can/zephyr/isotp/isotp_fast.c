@@ -1819,9 +1819,10 @@ int isotp_fast_send(struct isotp_fast_ctx *ctx, const uint8_t *data, size_t len,
             }
             /* finished by the state machine once the sender has reported on the frame */
             context->state = ISOTP_TX_WAIT_BACKLOG;
+            context->cb_arg = cb_arg;
             sys_slist_append(&ctx->isotp_send_ctx_list, &context->node);
         }
-        context->cb_arg = cb_arg;
+        /* else the frame goes out with the transfer in progress, which is reported as before */
         atomic_inc(&context->pending_cb);
         k_mutex_unlock(&send_lists_lock);
         int ret = can_sender_submit(ctx->can_dev, &frame, send_can_tx_callback, context);
@@ -1840,22 +1841,20 @@ int isotp_fast_send(struct isotp_fast_ctx *ctx, const uint8_t *data, size_t len,
             return ISOTP_N_BUFFER_OVERFLW;
         }
         k_mutex_lock(&send_lists_lock, K_FOREVER);
-        struct isotp_fast_send_ctx *context = find_send_ctx(ctx, target_addr);
-        bool fresh = context == NULL;
-        if (fresh) {
-            context = new_send_ctx(ctx, target_addr);
-            if (context == NULL) {
-                k_mutex_unlock(&send_lists_lock);
-                return ISOTP_NO_NET_BUF_LEFT;
-            }
+        if (find_send_ctx(ctx, target_addr) != NULL) {
+            k_mutex_unlock(&send_lists_lock);
+            return -EBUSY;
+        }
+        struct isotp_fast_send_ctx *context = new_send_ctx(ctx, target_addr);
+        if (context == NULL) {
+            k_mutex_unlock(&send_lists_lock);
+            return ISOTP_NO_NET_BUF_LEFT;
         }
         context->data = data;
         context->rem_len = len;
         context->cb_arg = cb_arg;
-        if (fresh) {
-            /* complete before the ISO-TP thread can find it */
-            sys_slist_append(&ctx->isotp_send_ctx_list, &context->node);
-        }
+        /* complete before the ISO-TP thread can find it */
+        sys_slist_append(&ctx->isotp_send_ctx_list, &context->node);
         k_mutex_unlock(&send_lists_lock);
 
         set_send_work_pending(context);
