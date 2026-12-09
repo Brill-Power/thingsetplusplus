@@ -1827,12 +1827,25 @@ int isotp_fast_send(struct isotp_fast_ctx *ctx, const uint8_t *data, size_t len,
         k_mutex_unlock(&send_lists_lock);
         int ret = can_sender_submit(ctx->can_dev, &frame, send_can_tx_callback, context);
         if (ret != 0) {
-            /* no report will come for it */
-            atomic_dec(&context->pending_cb);
-            if (fresh && atomic_get(&context->pending_cb) == 0) {
-                context->state = ISOTP_TX_STATE_RESET;
-                free_send_ctx(context);
+            /* No report will come for the frame, so it is taken off the transfer here, with
+             * the state machine kept out: the transfer may be one in progress, or have had
+             * a frame added by another thread. */
+            k_mutex_lock(&work_lock, K_FOREVER);
+            if (atomic_dec(&context->pending_cb) == 1) {
+                if (atomic_cas(&context->retired, 1, 0)) {
+                    /* over already, and kept for this frame only */
+                    release_send_ctx(context);
+                }
+                else if (fresh) {
+                    context->state = ISOTP_TX_STATE_RESET;
+                    free_send_ctx(context);
+                }
+                else {
+                    /* it may be waiting for its frames to be reported on */
+                    set_send_work_pending(context);
+                }
             }
+            k_mutex_unlock(&work_lock);
         }
         return ret;
     }
