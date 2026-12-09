@@ -1563,6 +1563,10 @@ int isotp_fast_unbind(struct isotp_fast_ctx *ctx)
         release_rx_queue(ctx);
     }
 
+    /* keeps the ISO-TP thread from ending a transfer of its own accord, which would take it
+     * off the lists as they are gone through here */
+    k_mutex_lock(&work_lock, K_FOREVER);
+
 #ifdef CONFIG_ISOTP_FAST_BLOCKING_RECEIVE
     struct isotp_fast_recv_await_ctx *actx;
     struct isotp_fast_recv_await_ctx *next;
@@ -1604,6 +1608,8 @@ int isotp_fast_unbind(struct isotp_fast_ctx *ctx)
             orphan_send_ctx(ctx, sctx);
         }
     }
+
+    k_mutex_unlock(&work_lock);
 
     return ISOTP_N_OK;
 }

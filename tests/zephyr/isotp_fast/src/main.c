@@ -623,6 +623,46 @@ ZTEST(isotp_fast_conformance, test_send_timeouts)
     zassert_true(time_diff >= BS_TIMEOUT_LOWER_MS, "Timeout too early (%dms)", time_diff);
 }
 
+static atomic_t unbind_sent_calls[2];
+
+static void unbind_sent_handler(int result, struct isotp_fast_addr addr, void *arg)
+{
+    ARG_UNUSED(result);
+    ARG_UNUSED(addr);
+
+    atomic_inc(&unbind_sent_calls[POINTER_TO_INT(arg)]);
+    /* gives up the processor, as a callback that wakes a thread of higher priority would */
+    k_msleep(300);
+}
+
+ZTEST(isotp_fast_conformance, test_unbind_while_another_send_times_out)
+{
+    const struct isotp_fast_addr other_addr = { .ext_id = 0x18DA0302 };
+    int ret;
+
+    isotp_fast_unbind(&ctx);
+    isotp_fast_bind(&ctx, can_dev, rx_addr, &fc_opts, isotp_fast_recv_handler, NULL,
+                    isotp_fast_recv_error_handler, unbind_sent_handler);
+    atomic_clear(&unbind_sent_calls[0]);
+    atomic_clear(&unbind_sent_calls[1]);
+
+    /* neither gets its flow control frame */
+    ret = isotp_fast_send(&ctx, random_data, sizeof(random_data), tx_addr, INT_TO_POINTER(0));
+    zassert_equal(ret, ISOTP_N_OK, "Send returned %d", ret);
+    ret = isotp_fast_send(&ctx, random_data, sizeof(random_data), other_addr, INT_TO_POINTER(1));
+    zassert_equal(ret, ISOTP_N_OK, "Send returned %d", ret);
+
+    /* the second send times out while the callback for the first is running */
+    k_msleep(BS_TIMEOUT_LOWER_MS - 100);
+    isotp_fast_unbind(&ctx);
+    k_msleep(500);
+
+    zassert_equal(atomic_get(&unbind_sent_calls[0]), 1, "First send reported %d times",
+                  (int)atomic_get(&unbind_sent_calls[0]));
+    zassert_equal(atomic_get(&unbind_sent_calls[1]), 1, "Second send reported %d times",
+                  (int)atomic_get(&unbind_sent_calls[1]));
+}
+
 ZTEST(isotp_fast_conformance, test_receive_timeouts)
 {
     int ret;
