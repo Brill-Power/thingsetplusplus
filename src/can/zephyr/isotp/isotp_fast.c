@@ -138,6 +138,24 @@ K_MEM_SLAB_DEFINE(isotp_recv_await_ctx_slab, sizeof(struct isotp_fast_recv_await
                   CONFIG_ISOTP_FAST_RX_BUF_COUNT, 4);
 #endif
 
+/* struct net_buf ends in a flexible array for its user data, so room for both is
+ * reserved as bytes */
+#define ISOTP_FAST_NET_BUF_SIZE ROUND_UP(sizeof(struct net_buf) + sizeof(int), sizeof(void *))
+
+/*
+ * Received data is handed over as struct net_buf, but not from a net_buf pool, which a
+ * user thread cannot allocate from. These are set up over storage of our own and must
+ * not be passed to net_buf_ref() or net_buf_unref().
+ */
+struct isotp_fast_frag
+{
+    /** The struct net_buf and its user data, an int: the remaining length of the message */
+    uint8_t net_buf[ISOTP_FAST_NET_BUF_SIZE] __aligned(sizeof(void *));
+    /** What the net_buf points to: the payload of one CAN frame, less the ISO-TP header byte */
+    uint8_t data[CAN_MAX_DLEN - 1];
+    atomic_t in_use;
+};
+
 /**
  * Pool of buffers for incoming messages. The current implementation
  * sizes these to match the size of a CAN frame less the 1 header byte
@@ -146,30 +164,15 @@ K_MEM_SLAB_DEFINE(isotp_recv_await_ctx_slab, sizeof(struct isotp_fast_recv_await
  * number of buffers) and CONFIG_ISOTP_FAST_RX_MAX_PACKET_COUNT (i.e. how big a
  * message does one anticipate receiving).
  */
-/*
- * Received data is handed over as struct net_buf, but not from a net_buf pool, which a
- * user thread cannot allocate from. These are set up over storage of our own and must
- * not be passed to net_buf_ref() or net_buf_unref().
- */
-#define ISOTP_FAST_FRAG_HEADER_SIZE ROUND_UP(sizeof(struct net_buf) + sizeof(int), sizeof(void *))
-
-struct isotp_fast_frag
-{
-    /** A struct net_buf followed by its user data: the length yet to come of the message */
-    uint8_t header[ISOTP_FAST_FRAG_HEADER_SIZE] __aligned(sizeof(void *));
-    uint8_t data[CAN_MAX_DLEN - 1];
-    atomic_t in_use;
-};
-
 static struct isotp_fast_frag frags[CONFIG_ISOTP_FAST_RX_MAX_PACKET_COUNT];
 
 static struct net_buf *frag_alloc(void)
 {
     for (size_t i = 0; i < ARRAY_SIZE(frags); i++) {
         if (atomic_cas(&frags[i].in_use, 0, 1)) {
-            struct net_buf *buf = (struct net_buf *)frags[i].header;
+            struct net_buf *buf = (struct net_buf *)frags[i].net_buf;
 
-            memset(frags[i].header, 0, sizeof(frags[i].header));
+            memset(frags[i].net_buf, 0, sizeof(frags[i].net_buf));
             buf->ref = 1;
             buf->user_data_size = sizeof(int);
             buf->__buf = frags[i].data;
@@ -184,7 +187,7 @@ static struct net_buf *frag_alloc(void)
 static void frag_free(struct net_buf *buf)
 {
     while (buf != NULL) {
-        struct isotp_fast_frag *frag = CONTAINER_OF((uint8_t *)buf, struct isotp_fast_frag, header[0]);
+        struct isotp_fast_frag *frag = CONTAINER_OF((uint8_t *)buf, struct isotp_fast_frag, net_buf[0]);
 
         buf = buf->frags;
         atomic_clear(&frag->in_use);
