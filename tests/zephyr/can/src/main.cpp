@@ -488,8 +488,8 @@ ZTEST(ZephyrClientServer, test_address_conflict)
     zassert_not_equal(0x30, latecomerAddress, "bound to an address that another node holds");
 }
 
-/* A subscription can be given up: its thread ends and what it used is free for the
- * next one. More rounds than there are subscriptions to be had at once. */
+/* Runs more rounds than the pool has subscriptions, so each one must return its
+ * thread and queue when it is destroyed. */
 static k_sem lifecycleReport;
 
 ZTEST(ZephyrClientServer, test_subscription_lifecycle)
@@ -512,7 +512,7 @@ ZTEST(ZephyrClientServer, test_subscription_lifecycle)
         zassert_ok(arrived, "round %d: no report received", round);
     }
 
-    /* nobody is listening any more, which must do no harm */
+    /* publishing with no subscribers left must still succeed */
     zassert_true(server.publish(totalVoltage));
     k_sleep(K_MSEC(50));
     totalVoltage = 24.0f;

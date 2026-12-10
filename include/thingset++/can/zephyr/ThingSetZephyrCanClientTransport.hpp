@@ -29,7 +29,7 @@ private:
         size_t length;
     };
 
-    /* before the context, to outlive it */
+    /* _responseArrived is declared before the context so that it is destroyed after it */
     ResponseSemaphore _responseArrived;
     ThingSetZephyrCanRequestResponseContext _requestResponseContext;
     ResponseMessage _response;
