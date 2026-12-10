@@ -4,12 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "thingset++/can/zephyr/ThingSetZephyrCanClientTransport.hpp"
+#include "thingset++/internal/can/can_kernel_objects.h"
 #include "thingset++/internal/logging.hpp"
-#include "can_kernel_objects.h"
 
 namespace ThingSet::Can::Zephyr {
 
-/* which of thingset_can_response_sems are taken */
+/* responseSemaphoreUsed[i] is true while a client transport holds thingset_can_response_sems[i] */
 static std::atomic<bool> responseSemaphoreUsed[ARRAY_SIZE(thingset_can_response_sems)];
 
 bool ThingSetZephyrCanClientTransport::ResponseSemaphore::acquire()

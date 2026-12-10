@@ -10,7 +10,7 @@
 #include "thingset++/can/CanID.hpp"
 #include "thingset++/can/zephyr/CanFrame.hpp"
 #include "thingset++/internal/logging.hpp"
-#include "can_kernel_objects.h"
+#include "thingset++/internal/can/can_kernel_objects.h"
 #include <canbus/can_receiver.h>
 #include <canbus/can_sender.h>
 #include <chrono>

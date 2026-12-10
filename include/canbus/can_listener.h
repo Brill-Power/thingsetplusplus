@@ -37,13 +37,12 @@ typedef void (*can_listener_entry_t)(int id, void *user_data);
  * @param entry What the thread runs.
  * @param user_data Passed to @p entry.
  *
- * @retval the non-negative ID of the listener
+ * @return the ID of the listener (0 or greater), or a negative error code
  * @retval -ENOMEM if all listeners are in use (see
  *         CONFIG_THINGSET_PLUS_PLUS_CAN_MAX_SUBSCRIPTIONS)
- * @retval -EPERM if the caller, a user thread, is of a lower priority than the thread
- *         of the listener
- * @retval other The error from can_add_rx_filter_msgq(), such as -ENOSPC if the
- *         controller has no filter left.
+ * @retval -EPERM if the caller is a user thread of lower priority than the listener's
+ * @retval -ENOSPC if the controller has no filter left
+ * @retval -ENOTSUP if the controller does not support the filter type
  */
 int can_listener_start(const struct device *dev, const struct can_filter *filter,
                        can_listener_entry_t entry, void *user_data);

@@ -12,9 +12,10 @@
  * @brief The kernel objects of the CAN transport
  *
  * Every thread, stack, queue, semaphore and mutex that the CAN transport uses is
- * defined in can_kernel_objects.c, which says why. The code that uses an object from a
- * pool keeps what it needs to know about it (in use or not, whose it is, ...) in an
- * array of its own, with the same index.
+ * declared here and defined in can_kernel_objects.c, which explains why. Those of
+ * ISO-TP are in isotp_fast_kernel_objects.h. Code that takes an object from one of the
+ * arrays keeps the object's state (in use, owner, ...) in an array of its own, at the
+ * same index.
  */
 
 #include <canbus/can_sender.h>
@@ -25,8 +26,7 @@
 extern "C" {
 #endif
 
-/* forward declared: the header's name differs between Zephyr releases */
-struct net_buf;
+/* All the objects declared below are defined in can_kernel_objects.c */
 
 /* CAN sender */
 
@@ -63,54 +63,19 @@ K_THREAD_STACK_ARRAY_DECLARE(can_listener_stacks, CONFIG_THINGSET_PLUS_PLUS_CAN_
 /** Queues of struct can_frame, one per listener */
 extern struct k_msgq can_listener_msgqs[CONFIG_THINGSET_PLUS_PLUS_CAN_MAX_SUBSCRIPTIONS];
 
-/* ISO-TP */
-
-extern struct k_thread isotp_fast_thread;
-K_THREAD_STACK_DECLARE(isotp_fast_thread_stack, CONFIG_ISOTP_FAST_THREAD_STACK_SIZE);
-/**
- * Guards isotp_send_ctx_list of every bound context. The ISO-TP thread and the callers of
- * isotp_fast_send() both change them. Never held while a callback runs.
- */
-extern struct k_mutex isotp_fast_send_lists_lock;
-/** Guards isotp_recv_ctx_list of every bound context. Never held while a callback runs. */
-extern struct k_mutex isotp_fast_recv_lists_lock;
-/** Given when the state machine of a context is due to run */
-extern struct k_sem isotp_fast_work_sem;
-/** Held by the ISO-TP thread while it runs a state machine */
-extern struct k_mutex isotp_fast_work_lock;
-/** Guards the assignment of queues to contexts, and the processing of a frame */
-extern struct k_mutex isotp_fast_rx_queues_lock;
-/** Queues of struct can_frame, one per bound context */
-extern struct k_msgq isotp_fast_rx_msgqs[CONFIG_ISOTP_FAST_MAX_BINDINGS];
-
-#if defined(CONFIG_ISOTP_FAST_PER_FRAME_DISPATCH) || defined(CONFIG_ISOTP_FAST_BLOCKING_RECEIVE)
-/** Queues of struct net_buf *, the received pieces of a message; one per receive context */
-extern struct k_msgq isotp_fast_recv_msgqs[CONFIG_ISOTP_FAST_RX_BUF_COUNT];
-#endif
-
-#ifdef CONFIG_ISOTP_FAST_BLOCKING_RECEIVE
-/** On which the callers of isotp_fast_recv() wait for a message to start */
-extern struct k_sem isotp_fast_await_sems[CONFIG_ISOTP_FAST_RX_BUF_COUNT];
-#endif
-
-/*
- * Threads in user mode
- */
+/* Resource pool for user threads */
 
 #ifdef CONFIG_USERSPACE
-/** From which the kernel takes what it needs to serve the threads that wait on several
- * queues at once, when they are user threads. See can_kernel_objects.c. */
+/** The kernel allocates from this when a user thread of the transport calls k_poll() */
 extern struct k_heap thingset_can_resource_heap;
 #endif
 
-/*
- * ThingSet over CAN
- */
+/* ThingSet over CAN */
 
 /** Guards the claiming of a node address */
 extern struct k_mutex thingset_can_bind_lock;
-/** On which client transports wait for their response. A transport needs an ISO-TP
- * binding to be of any use, so there are as many as there can be bindings. */
+/** Client transports wait on these for their response. Each connected transport has an
+ * ISO-TP binding, so there is one semaphore per binding. */
 extern struct k_sem thingset_can_response_sems[CONFIG_ISOTP_FAST_MAX_BINDINGS];
 
 #ifdef __cplusplus

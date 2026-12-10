@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#include "can_kernel_objects.h"
-#include "can_thread.h"
+#include <thingset++/internal/can/can_kernel_objects.h>
+#include <thingset++/internal/can/can_thread.h>
 #include <canbus/can_receiver.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>

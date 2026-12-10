@@ -45,7 +45,7 @@ int can_sender_submit(const struct device *dev, const struct can_frame *frame,
  * @retval -EAGAIN if it was not sent in time
  * @retval -EBUSY if too many callers or frames are waiting
  * @retval -EPERM if the caller is a user thread of lower priority than the sender's
- * @retval other The error from can_send()
+ * @return otherwise the negative error code from can_send(), such as -ENETDOWN
  */
 int can_sender_send(const struct device *dev, const struct can_frame *frame, k_timeout_t timeout);
 

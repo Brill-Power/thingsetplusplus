@@ -10,15 +10,16 @@
  * @file
  * ThingSet over CAN from user-mode threads (CONFIG_USERSPACE).
  *
- * Besides @ref thingset_can_grant_access, the application has to see to it that:
+ * As well as calling @ref thingset_can_grant_access, the application must ensure that:
  * - the data of the thingset++ library is in a partition of the thread's memory domain;
- * - the thread that first calls bind, listen, connect or subscribe, which starts the
- *   transport's threads, is of the same or a higher priority than they are, and has
- *   been granted whatever the application's callbacks use: they inherit its access;
- * - nothing handed to the transport lives on a stack (interfaces, transports, servers,
- *   buffers, ISO-TP options): a user thread cannot reach the stack of another;
- * - the C library's heap has room for a decoder per node subscribed to (see
- *   CONFIG_COMMON_LIBC_MALLOC_ARENA_SIZE).
+ * - the thread that first calls bind, listen, connect or subscribe has the same or a
+ *   higher priority than the transport's threads, which that call starts;
+ * - that thread has access to everything the application's callbacks use, because the
+ *   transport's threads inherit its access;
+ * - nothing passed to the transport is on a stack (interfaces, transports, servers,
+ *   buffers, ISO-TP options), because a user thread cannot access another thread's stack;
+ * - the C library's heap (CONFIG_COMMON_LIBC_MALLOC_ARENA_SIZE) has room for one decoder
+ *   for each node that a subscription receives reports from.
  */
 
 #include <zephyr/device.h>

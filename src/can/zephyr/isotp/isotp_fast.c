@@ -7,8 +7,8 @@
  */
 
 #include "isotp_fast_internal.h"
-#include "../can_kernel_objects.h"
-#include "../can_thread.h"
+#include <thingset++/internal/can/can_thread.h>
+#include <thingset++/internal/can/isotp_fast_kernel_objects.h>
 #include <canbus/can_sender.h>
 #include <assert.h>
 #include <zephyr/logging/log.h>
@@ -53,10 +53,12 @@ static uint32_t timer_now(void)
     return (uint32_t)k_uptime_ticks();
 }
 
-/* ISO-TP thread only */
+/* Starts or restarts a timer. Only the ISO-TP thread calls this, so it never reads a
+ * deadline that is being written. */
 static void timer_start(struct isotp_fast_timer *timer, k_timeout_t timeout)
 {
-    /* as a kernel timer: up to a tick less than asked for */
+    /* The deadline counts from the start of the current tick, so the timer can expire
+     * up to one tick early, as a k_timer does. */
     timer->deadline = timer_now() + (uint32_t)timeout.ticks;
     atomic_set(&timer->active, 1);
 }

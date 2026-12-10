@@ -5,20 +5,20 @@
  */
 
 /*
- * This runs in supervisor mode in an application whose other ThingSet++ code does not.
- * It is to remain what it is: a check that the thread exists, a list of
- * k_object_access_grant() calls for the objects of can_kernel_objects.c and for the
- * controller it is given, and the assignment of the resource pool. Nothing else.
+ * Runs in supervisor mode, even when the rest of ThingSet++ runs in user mode, so keep
+ * it minimal. It checks that the thread exists, assigns it the resource pool, and grants
+ * it access to the controller and to the kernel objects of the CAN transport and ISO-TP.
  */
 
-#include "can_kernel_objects.h"
+#include <thingset++/internal/can/can_kernel_objects.h>
+#include <thingset++/internal/can/isotp_fast_kernel_objects.h>
 #include <thingset++/can/zephyr/thingset_can_access.h>
 #include <zephyr/sys/util.h>
 
 #ifdef CONFIG_USERSPACE
 #include <zephyr/internal/syscall_handler.h>
 
-/* Whether the kernel has set the thread up, and the thread has not ended since */
+/* True from k_thread_create() until the thread ends */
 static bool thread_exists(k_tid_t thread)
 {
     struct k_object *object = k_object_find(thread);
@@ -35,13 +35,13 @@ static bool thread_exists(k_tid_t thread)
 int thingset_can_grant_access(const struct device *can_dev, k_tid_t thread)
 {
 #ifdef CONFIG_USERSPACE
-    /* The kernel gives a thread the resource pool of its creator when it sets the thread
-     * up, whatever the thread was assigned before: that would be lost without a trace. */
+    /* k_thread_create() replaces the thread's resource pool with its creator's, so a
+     * pool assigned before the thread exists would be silently lost. */
     if (!thread_exists(thread)) {
         return -ESRCH;
     }
 
-    /* a pool that the application has assigned for uses of its own is left in place */
+    /* keep a pool that the application has already assigned */
     if (thread->resource_pool == NULL) {
         k_thread_heap_assign(thread, &thingset_can_resource_heap);
     }

@@ -4,12 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#include "can_thread.h"
+#include <thingset++/internal/can/can_thread.h>
 #include <zephyr/logging/log.h>
 
 LOG_MODULE_REGISTER(can_thread, CONFIG_THINGSET_PLUS_PLUS_LOG_LEVEL);
 
-/* How long a thread that cannot wait for its queues leaves them be */
+/* How long a thread sleeps between checks of its queues when k_poll() fails */
 #define WITHOUT_POLL_INTERVAL K_MSEC(1)
 
 int can_thread_start(struct k_thread *thread, k_thread_stack_t *stack, size_t stack_size, k_thread_entry_t entry,
@@ -20,7 +20,8 @@ int can_thread_start(struct k_thread *thread, k_thread_stack_t *stack, size_t st
     if (k_is_user_context()) {
         int own_priority = k_thread_priority_get(k_current_get());
 
-        /* a lower priority is a higher number */
+        /* Zephyr ends a user thread that asks k_thread_create() for a priority higher
+         * than its own (a lower number), so refuse that here. */
         if (own_priority > priority) {
             LOG_ERR("Thread %s (priority %d) cannot be started by a user thread of priority %d", name, priority,
                     own_priority);

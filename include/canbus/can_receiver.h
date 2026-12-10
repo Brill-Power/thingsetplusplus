@@ -24,10 +24,11 @@ typedef void (*can_receiver_callback_t)(const struct can_frame *frame, void *use
 /**
  * Has the frames that pass a filter handed to a callback.
  *
- * @retval the non-negative ID of the filter
- * @retval -ENOMEM if all filters are in use
+ * @return the ID of the filter (0 or greater), or a negative error code
+ * @retval -ENOMEM if all the receiver's filters are in use
  * @retval -EPERM if the caller is a user thread of lower priority than the receiver's
- * @retval other The error from can_add_rx_filter_msgq()
+ * @retval -ENOSPC if the controller has no filter left
+ * @retval -ENOTSUP if the controller does not support the filter type
  */
 int can_receiver_add_filter(const struct device *dev, const struct can_filter *filter,
                             can_receiver_callback_t callback, void *user_data);
