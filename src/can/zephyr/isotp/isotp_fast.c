@@ -40,7 +40,7 @@ static struct isotp_fast_send_ctx send_ctxs[CONFIG_ISOTP_FAST_TX_BUF_COUNT];
 static struct isotp_fast_recv_ctx recv_ctxs[CONFIG_ISOTP_FAST_RX_BUF_COUNT];
 
 #ifdef ISOTP_FAST_RECEIVE_QUEUE
-static struct k_msgq *recv_queue(const struct isotp_fast_recv_ctx *rctx)
+static struct k_msgq *get_recv_queue(const struct isotp_fast_recv_ctx *rctx)
 {
     return &isotp_fast_recv_msgqs[rctx - recv_ctxs];
 }
@@ -127,7 +127,7 @@ static void cancel_recv_work(struct isotp_fast_recv_ctx *rctx)
 #ifdef CONFIG_ISOTP_FAST_BLOCKING_RECEIVE
 static struct isotp_fast_recv_await_ctx await_ctxs[CONFIG_ISOTP_FAST_RX_BUF_COUNT];
 
-static struct k_sem *await_sem(const struct isotp_fast_recv_await_ctx *actx)
+static struct k_sem *get_await_sem(const struct isotp_fast_recv_await_ctx *actx)
 {
     return &isotp_fast_await_sems[actx - await_ctxs];
 }
@@ -212,7 +212,7 @@ static void drain_recv_queue(struct isotp_fast_recv_ctx *rctx)
 {
     struct net_buf *buf;
 
-    while (k_msgq_get(recv_queue(rctx), &buf, K_NO_WAIT) == 0) {
+    while (k_msgq_get(get_recv_queue(rctx), &buf, K_NO_WAIT) == 0) {
         frag_free(buf);
     }
 }
@@ -223,13 +223,13 @@ static void queue_frag(struct isotp_fast_recv_ctx *rctx)
     int *p_rem_len = net_buf_user_data(rctx->frag);
 
     *p_rem_len = rctx->rem_len;
-    if (k_msgq_put(recv_queue(rctx), &rctx->frag, K_NO_WAIT) != 0) {
+    if (k_msgq_put(get_recv_queue(rctx), &rctx->frag, K_NO_WAIT) != 0) {
         LOG_ERR("Receive queue full; dropping %d bytes", rctx->frag->len);
         frag_free(rctx->frag);
     }
     else {
         LOG_DBG("Enqueued item; remaining length %d, queue size %d", *p_rem_len,
-                k_msgq_num_used_get(recv_queue(rctx)));
+                k_msgq_num_used_get(get_recv_queue(rctx)));
     }
     rctx->frag = NULL;
     rctx->buffer = NULL;
@@ -310,7 +310,7 @@ static inline void free_recv_ctx(struct isotp_fast_recv_ctx *rctx)
     /* buffers that were read belong to their reader */
     drain_recv_queue(rctx);
     frag_free(rctx->frag);
-    k_msgq_purge(recv_queue(rctx));
+    k_msgq_purge(get_recv_queue(rctx));
 #else
     frag_free(rctx->buffer);
 #endif
@@ -444,7 +444,7 @@ static int get_recv_ctx(struct isotp_fast_ctx *ctx, struct isotp_fast_addr rx_ad
         atomic_clear(&context->pending_cb);
     #ifdef ISOTP_FAST_RECEIVE_QUEUE
         /* emptied when the context was last freed */
-        k_msgq_purge(recv_queue(context));
+        k_msgq_purge(get_recv_queue(context));
     #endif
         timer_stop(&context->timer);
         k_mutex_lock(&isotp_fast_recv_lists_lock, K_FOREVER);
@@ -607,10 +607,10 @@ static void notify_waiting_receiver(struct isotp_fast_recv_ctx *rctx)
             if (rctx->error) {
                 /* purging also wakes a receiver waiting for more, so that it sees the error */
                 drain_recv_queue(rctx);
-                k_msgq_purge(recv_queue(rctx));
+                k_msgq_purge(get_recv_queue(rctx));
             }
-            if (k_sem_count_get(await_sem(awaiter)) == 0) {
-                k_sem_give(await_sem(awaiter));
+            if (k_sem_count_get(get_await_sem(awaiter)) == 0) {
+                k_sem_give(get_await_sem(awaiter));
             }
             return;
         }
@@ -630,10 +630,10 @@ static void receive_state_machine(struct isotp_fast_recv_ctx *rctx)
 
 #ifdef CONFIG_ISOTP_FAST_PER_FRAME_DISPATCH
     struct net_buf *frag;
-    while (k_msgq_get(recv_queue(rctx), &frag, K_NO_WAIT) == 0) {
+    while (k_msgq_get(get_recv_queue(rctx), &frag, K_NO_WAIT) == 0) {
         int *p_rem_len = net_buf_user_data(frag);
         LOG_DBG("Remaining length %d (%d), enqueued %d", *p_rem_len, rctx->rem_len,
-                k_msgq_num_used_get(recv_queue(rctx)));
+                k_msgq_num_used_get(get_recv_queue(rctx)));
         rctx->ctx->recv_callback(frag, *p_rem_len, rctx->rx_addr, rctx->ctx->recv_cb_arg);
         frag_free(frag);
     }
@@ -985,7 +985,7 @@ struct isotp_fast_rx_queue
 
 static struct isotp_fast_rx_queue rx_queues[CONFIG_ISOTP_FAST_MAX_BINDINGS];
 
-static struct k_msgq *rx_queue_msgq(const struct isotp_fast_rx_queue *queue)
+static struct k_msgq *get_rx_queue_msgq(const struct isotp_fast_rx_queue *queue)
 {
     return &isotp_fast_rx_msgqs[queue - rx_queues];
 }
@@ -1090,7 +1090,7 @@ static void isotp_fast_thread_main(void *p1, void *p2, void *p3)
     /* All queues are waited on, bound or not: nothing arrives in a free one */
     for (size_t i = 0; i < ARRAY_SIZE(rx_queues); i++) {
         k_poll_event_init(&events[i], K_POLL_TYPE_MSGQ_DATA_AVAILABLE, K_POLL_MODE_NOTIFY_ONLY,
-                          rx_queue_msgq(&rx_queues[i]));
+                          get_rx_queue_msgq(&rx_queues[i]));
     }
     k_poll_event_init(work_event, K_POLL_TYPE_SEM_AVAILABLE, K_POLL_MODE_NOTIFY_ONLY, &isotp_fast_work_sem);
 
@@ -1115,7 +1115,7 @@ static void isotp_fast_thread_main(void *p1, void *p2, void *p3)
 
             events[i].state = K_POLL_STATE_NOT_READY;
 
-            while (k_msgq_get(rx_queue_msgq(queue), &frame, K_NO_WAIT) == 0) {
+            while (k_msgq_get(get_rx_queue_msgq(queue), &frame, K_NO_WAIT) == 0) {
                 k_mutex_lock(&isotp_fast_rx_queues_lock, K_FOREVER);
                 if (queue->ctx != NULL) {
                     k_mutex_lock(&isotp_fast_work_lock, K_FOREVER);
@@ -1151,7 +1151,7 @@ static int acquire_rx_queue(struct isotp_fast_ctx *ctx)
     for (size_t i = 0; i < ARRAY_SIZE(rx_queues); i++) {
         if (rx_queues[i].ctx == NULL) {
             ctx->rx_queue = &rx_queues[i];
-            k_msgq_purge(rx_queue_msgq(ctx->rx_queue));
+            k_msgq_purge(get_rx_queue_msgq(ctx->rx_queue));
             ctx->rx_queue->ctx = ctx;
             result = ISOTP_N_OK;
             break;
@@ -1168,7 +1168,7 @@ static void release_rx_queue(struct isotp_fast_ctx *ctx)
     k_mutex_lock(&isotp_fast_rx_queues_lock, K_FOREVER);
     if (ctx->rx_queue != NULL) {
         ctx->rx_queue->ctx = NULL;
-        k_msgq_purge(rx_queue_msgq(ctx->rx_queue));
+        k_msgq_purge(get_rx_queue_msgq(ctx->rx_queue));
         ctx->rx_queue = NULL;
     }
     k_mutex_unlock(&isotp_fast_rx_queues_lock);
@@ -1470,7 +1470,7 @@ int isotp_fast_bind(struct isotp_fast_ctx *ctx, const struct device *can_dev,
         return acquired;
     }
 
-    ctx->filter_id = can_add_rx_filter_msgq(ctx->can_dev, rx_queue_msgq(ctx->rx_queue), &filter);
+    ctx->filter_id = can_add_rx_filter_msgq(ctx->can_dev, get_rx_queue_msgq(ctx->rx_queue), &filter);
     if (ctx->filter_id < 0) {
         /* Without this check a full filter table used to be reported as a
          * successful bind, and every subsequent exchange timed out */
@@ -1670,7 +1670,7 @@ int isotp_fast_recv(struct isotp_fast_ctx *ctx, struct can_filter sender, uint8_
         actx->sender = sender;
         actx->rctx = NULL;
         actx->partial = NULL;
-        k_sem_reset(await_sem(actx));
+        k_sem_reset(get_await_sem(actx));
         sys_slist_append(&ctx->wait_recv_list, &actx->node);
 
         /* a message may be on its way, or may have arrived, already */
@@ -1694,7 +1694,7 @@ int isotp_fast_recv(struct isotp_fast_ctx *ctx, struct can_filter sender, uint8_
         if (actx->rctx == NULL) {
             LOG_DBG("Waiting for message matching %x:%x", sender.id, sender.mask);
             k_mutex_unlock(&isotp_fast_work_lock);
-            ret = k_sem_take(await_sem(actx), timeout);
+            ret = k_sem_take(get_await_sem(actx), timeout);
             k_mutex_lock(&isotp_fast_work_lock, K_FOREVER);
             if (ret != 0 && actx->rctx == NULL) {
                 free_recv_await_ctx(ctx, actx);
@@ -1719,13 +1719,13 @@ int isotp_fast_recv(struct isotp_fast_ctx *ctx, struct can_filter sender, uint8_
             actx->partial = NULL;
         }
         else {
-            ret = k_msgq_get(recv_queue(rctx), &frag, K_NO_WAIT);
+            ret = k_msgq_get(get_recv_queue(rctx), &frag, K_NO_WAIT);
             if (ret != 0) {
                 if (rctx->error != 0) {
                     break;
                 }
                 k_mutex_unlock(&isotp_fast_work_lock);
-                ret = k_msgq_get(recv_queue(rctx), &frag, timeout);
+                ret = k_msgq_get(get_recv_queue(rctx), &frag, timeout);
                 k_mutex_lock(&isotp_fast_work_lock, K_FOREVER);
                 if (ret != 0) {
                     break;
@@ -1734,7 +1734,7 @@ int isotp_fast_recv(struct isotp_fast_ctx *ctx, struct can_filter sender, uint8_
         }
 
         int rem_len = *(int *)net_buf_user_data(frag);
-        LOG_DBG("Remaining length %d, enqueued %d", rem_len, k_msgq_num_used_get(recv_queue(rctx)));
+        LOG_DBG("Remaining length %d, enqueued %d", rem_len, k_msgq_num_used_get(get_recv_queue(rctx)));
         int len = MIN((int)frag->len, (int)size - pos);
         memcpy(buf, frag->data, len);
         pos += len;
