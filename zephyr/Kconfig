@@ -55,6 +55,16 @@ config THINGSET_PLUS_PLUS_BACKEND_CAN
 
 if THINGSET_PLUS_PLUS_BACKEND_CAN
 
+config THINGSET_PLUS_PLUS_CAN_MAX_SUBSCRIPTIONS
+	int "Number of CAN subscriptions"
+	default 1
+	help
+	  How many subscription transports can be subscribed at the same time.
+	  Each has a thread, with a stack of
+	  THINGSET_PLUS_PLUS_CAN_SUBSCRIPTION_THREAD_STACK_SIZE, and a queue of
+	  THINGSET_PLUS_PLUS_CAN_SUBSCRIPTION_QUEUE_DEPTH frames, which are
+	  set aside for this many whether they are used or not.
+
 config THINGSET_PLUS_PLUS_CAN_SUBSCRIPTION_THREAD_STACK_SIZE
 	int "Stack size of subscription thread"
 	default 1024

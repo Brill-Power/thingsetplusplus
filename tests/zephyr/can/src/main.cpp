@@ -12,6 +12,7 @@
 #include <thingset++/ThingSetServer.hpp>
 #include <thingset++/ThingSetFunction.hpp>
 #include <array>
+#include <atomic>
 
 LOG_MODULE_REGISTER(thingsetplusplustest, CONFIG_THINGSET_PLUS_PLUS_LOG_LEVEL);
 
@@ -367,6 +368,156 @@ ZTEST(ZephyrClientServer, test_requests_without_acknowledgement)
 }
 #endif
 
+/* Address claim. The tests play another node with raw frames; its EUI has to differ
+ * from ours, or its claims are taken for our own and ignored. */
+static const uint8_t otherEui[8] = { 0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02, 0x03, 0x04 };
+
+static void sendRaw(const Can::CanID &id, const uint8_t *data, uint8_t length)
+{
+    can_frame frame = {};
+    frame.id = id;
+    frame.flags = CAN_FRAME_IDE | CAN_FRAME_FDF;
+    frame.dlc = can_bytes_to_dlc(length);
+    if (length > 0) {
+        memcpy(frame.data, data, length);
+    }
+    zassert_ok(can_send(canDevice, &frame, K_MSEC(100), nullptr, nullptr));
+}
+
+static Can::CanID claimOf(uint8_t address)
+{
+    return Can::CanID()
+        .setSource(address)
+        .setTarget(Can::CanID::broadcastAddress)
+        .setMessageType(Can::MessageType::network)
+        .setMessagePriority(Can::MessagePriority::networkManagement);
+}
+
+/* A real controller hands a frame to the first filter that matches it and to no other.
+ * The tests' own filters and interfaces therefore have to be there before the two
+ * interfaces of the suite bind: see testSetup. */
+CAN_MSGQ_DEFINE(claimFrames, 4);
+static int claimFramesFilterId = -1;
+static uint8_t latecomerAddress = Can::CanID::broadcastAddress;
+
+/* A node that asks whether our address is free is told that it is not */
+ZTEST(ZephyrClientServer, test_address_is_defended)
+{
+    int filterId = claimFramesFilterId;
+    zassert_true(filterId >= 0, "no filter for the test: %d", filterId);
+    claimFramesFilterId = -1;
+    k_msgq_purge(&claimFrames);
+
+    sendRaw(Can::CanID()
+                .setSource(Can::CanID::anonymousAddress)
+                .setTarget(0x01)
+                .setRandomElement(0x5A)
+                .setMessageType(Can::MessageType::network)
+                .setMessagePriority(Can::MessagePriority::networkManagement),
+            nullptr, 0);
+
+    can_frame frame;
+    int result = k_msgq_get(&claimFrames, &frame, K_MSEC(500));
+    can_remove_rx_filter(canDevice, filterId);
+    zassert_ok(result, "the server interface did not assert its claim to 0x01");
+    zassert_equal(8, can_dlc_to_bytes(frame.dlc));
+}
+
+/* The claims of other nodes are passed on to whoever asked to be told of them */
+static std::atomic<int> claimsHeard;
+static std::atomic<int> claimHeardFrom;
+
+ZTEST(ZephyrClientServer, test_address_claims_are_reported)
+{
+    claimsHeard = 0;
+    claimHeardFrom = 0;
+    auto heard = [](const uint8_t *eui, uint8_t address) {
+        if (memcmp(eui, otherEui, sizeof(otherEui)) == 0) {
+            claimHeardFrom = address;
+            claimsHeard++;
+        }
+    };
+    /* a controller hands a frame to one filter only */
+    serverInterface.setAddressClaimCallback(heard);
+    clientInterface.setAddressClaimCallback(heard);
+
+    sendRaw(claimOf(0x44), otherEui, sizeof(otherEui));
+    for (int i = 0; i < 50 && claimsHeard == 0; i++) {
+        k_sleep(K_MSEC(10));
+    }
+    serverInterface.setAddressClaimCallback(nullptr);
+    clientInterface.setAddressClaimCallback(nullptr);
+
+    zassert_true(claimsHeard > 0, "the claim of another node was not reported");
+    zassert_equal(0x44, claimHeardFrom.load());
+}
+
+/* An interface that wants an address which another node holds takes another. It is the
+ * setup that binds it, while another node keeps claiming 0x30: see testSetup. */
+K_THREAD_STACK_DEFINE(otherNodeStack, 2048);
+static k_thread otherNodeThread;
+static std::atomic<bool> otherNodeStop;
+
+static void bindLatecomer()
+{
+    otherNodeStop = false;
+    k_thread_create(
+        &otherNodeThread, otherNodeStack, K_THREAD_STACK_SIZEOF(otherNodeStack),
+        [](void *, void *, void *) {
+            while (!otherNodeStop) {
+                sendRaw(claimOf(0x30), otherEui, sizeof(otherEui));
+                k_sleep(K_MSEC(50));
+            }
+        },
+        nullptr, nullptr, nullptr, 2, 0, K_NO_WAIT);
+
+    {
+        ThingSetZephyrCanInterface latecomer(canDevice);
+        if (latecomer.bind(0x30)) {
+            latecomerAddress = latecomer.getNodeAddress();
+        }
+    }
+    otherNodeStop = true;
+    k_thread_join(&otherNodeThread, K_FOREVER);
+}
+
+ZTEST(ZephyrClientServer, test_address_conflict)
+{
+    LOG_INF("latecomer bound to 0x%x", latecomerAddress);
+    zassert_not_equal(Can::CanID::broadcastAddress, latecomerAddress, "did not bind at all");
+    zassert_not_equal(0x30, latecomerAddress, "bound to an address that another node holds");
+}
+
+/* Runs more rounds than the pool has subscriptions, so each one must return its
+ * thread and queue when it is destroyed. */
+static k_sem lifecycleReport;
+
+ZTEST(ZephyrClientServer, test_subscription_lifecycle)
+{
+    auto server = ThingSetServerBuilder::build(canServerTransport);
+    k_sem_init(&lifecycleReport, 0, 1);
+
+    for (int round = 0; round < CONFIG_THINGSET_PLUS_PLUS_CAN_MAX_SUBSCRIPTIONS + 2; round++) {
+        bool subscribed;
+        int arrived;
+        {
+            ThingSetZephyrCanSubscriptionTransport subscription(clientInterface);
+            subscribed = subscription.subscribe([](auto &, auto &) { k_sem_give(&lifecycleReport); });
+            k_sem_reset(&lifecycleReport);
+            totalVoltage = 70.0f + round;
+            bool published = subscribed && server.publish(totalVoltage);
+            arrived = published ? k_sem_take(&lifecycleReport, K_SECONDS(1)) : -1;
+        }
+        zassert_true(subscribed, "round %d: could not subscribe", round);
+        zassert_ok(arrived, "round %d: no report received", round);
+    }
+
+    /* publishing with no subscribers left must still succeed */
+    zassert_true(server.publish(totalVoltage));
+    k_sleep(K_MSEC(50));
+    totalVoltage = 24.0f;
+}
+
 /* Transport lifecycle: repeatedly create a client to a node that never
  * answers, let the request time out, and destroy the transport. Historically
  * in-flight context handling could leak send contexts from a 4-deep slab and
@@ -465,7 +616,16 @@ static void *testSetup(void)
     // Not allowed until interface is bound to address
     zassert_false(clientInterface.claimAddress());
 
-    zassert_equal(0, can_set_mode(canDevice, CAN_MODE_LOOPBACK));
+    zassert_equal(0, can_set_mode(canDevice, CAN_MODE_LOOPBACK | CAN_MODE_FD));
+    zassert_equal(0, can_start(canDevice));
+
+    /* for test_address_is_defended, which removes it again */
+    const can_filter claimFilter = { .id = claimOf(0x01), .mask = CAN_EXT_ID_MASK, .flags = CAN_FILTER_IDE };
+    claimFramesFilterId = can_add_rx_filter_msgq(canDevice, &claimFrames, &claimFilter);
+
+    /* for test_address_conflict */
+    bindLatecomer();
+
     zassert_true(serverInterface.bind(0x01));
     zassert_true(clientInterface.bind(0x02));
 
