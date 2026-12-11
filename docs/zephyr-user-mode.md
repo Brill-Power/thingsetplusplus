@@ -95,9 +95,12 @@ memory protection fault in user mode.
   that offers that.
 - `CONFIG_MAX_THREAD_BYTES` has to cover every thread of the image: one bit per thread,
   16 threads by default.
-- A subscription takes memory from the heap of the C library for each node that it
-  receives from. With user mode that heap can be much smaller than without
-  (`CONFIG_COMMON_LIBC_MALLOC_ARENA_SIZE`).
+- A subscription keeps a decoder for each node that it receives from, out of a pool of
+  `CONFIG_THINGSET_PLUS_PLUS_SUBSCRIPTION_MAX_SENDERS`. The reports of a node beyond that
+  number are dropped.
+- With user mode the heap of the C library can be much smaller than without
+  (`CONFIG_COMMON_LIBC_MALLOC_ARENA_SIZE`): 2 KB by default with an MPU. Size it for what
+  the application and its callbacks allocate.
 
 ### 6. Leave room for the kernel object table
 
