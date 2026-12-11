@@ -514,13 +514,43 @@ static void runUnprivileged(void (*function)(), int priority)
     k_thread_join(&setupThread, K_FOREVER);
 }
 
+/* A user thread without a grant cannot send through the server's sockets: its report is refused */
+static __noinit k_thread uninvitedThread;
+K_THREAD_STACK_DEFINE(uninvitedStack, 2048);
+/* 1 once the thread is about to publish, 2 once it has returned from that */
+static volatile int uninvitedReached;
+static volatile bool uninvitedPublished;
+
+ZTEST(ZephyrIp, test_publish_refused_to_thread_without_access)
+{
+    if (!EXPECT_USER_MODE) {
+        ztest_test_skip();
+    }
+    uninvitedReached = 0;
+    uninvitedPublished = true;
+    k_msgq_purge(&test_network_datagrams);
+    /* no thingset_ip_grant_access() for it */
+    k_thread_create(
+        &uninvitedThread, uninvitedStack, K_THREAD_STACK_SIZEOF(uninvitedStack),
+        [](void *, void *, void *) {
+            static uint8_t report[] = { 0x00, 0x00, 0x1f, 0x00, 0xa0 };
+            uninvitedReached = 1;
+            uninvitedPublished = serverTransport().publish(report, sizeof(report));
+            uninvitedReached = 2;
+        },
+        nullptr, nullptr, nullptr, CONFIG_THINGSET_PLUS_PLUS_SOCKET_HANDLER_THREAD_PRIORITY, K_USER, K_NO_WAIT);
+    zassert_ok(k_thread_join(&uninvitedThread, K_SECONDS(2)), "the thread is still there");
+    zassert_equal(2, uninvitedReached, "the thread did not come back from publishing");
+    zassert_false(uninvitedPublished, "a report was sent by a thread that has not been given the server");
+
+    /* and nothing was sent */
+    test_network_datagram datagram;
+    zassert_equal(-EAGAIN, k_msgq_get(&test_network_datagrams, &datagram, K_MSEC(50)));
+}
+
 #ifdef CONFIG_THINGSET_PLUS_PLUS_TEST_LOAD
-/*
- * What matters more than communication in an application: a thread of the highest
- * priority, in supervisor mode, that takes the processor for 3 ms in every 10 ms and
- * does not let go of it meanwhile. It runs from the setup for as long as there are
- * tests. See load.conf.
- */
+/* A supervisor thread of the highest priority that holds the processor for 3 ms in every
+ * 10 ms. See load.conf. */
 #define LOAD_PERIOD_US 10000
 #define LOAD_BUSY_US   3000
 

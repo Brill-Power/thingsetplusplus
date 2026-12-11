@@ -11,5 +11,6 @@ manifest:
       revision: v4.1-branch
       import:
         name-allowlist:
+          - cmsis
           - edtt
           - zcbor

@@ -1,0 +1,12 @@
+/* No EEPROM: a simulated one stands in. The way to the driver is the same. */
+/ {
+	chosen {
+		thingset,eeprom = &eeprom0;
+	};
+
+	eeprom0: eeprom0 {
+		status = "okay";
+		compatible = "zephyr,sim-eeprom";
+		size = <DT_SIZE_K(4)>;
+	};
+};
