@@ -1,0 +1,15 @@
+/*
+ * Copyright (c) 2026 Brill Power
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
+ * For two_controllers.conf: server on FDCAN2, client on FDCAN1. Wire CN18 to CN17 (pin 1
+ * to pin 1, pin 2 to pin 2) and fit JP6 and JP5 to terminate the bus.
+ */
+/ {
+	chosen {
+		thingset,test-canbus-server = &fdcan2;
+	};
+};

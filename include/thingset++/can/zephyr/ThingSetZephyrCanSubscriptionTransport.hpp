@@ -34,7 +34,7 @@ protected:
 
         ~_ZephyrCanSubscriptionListener()
         {
-            can_listener_stop(_listenerId);
+            stop();
         }
 
         bool run(std::function<void(const CanID &, ThingSetBinaryDecoder &)> callback)
@@ -51,6 +51,7 @@ protected:
                 LOG_ERROR("Failed to start listening: %d", result);
                 return false;
             }
+            _listenerId = result;
             return true;
         }
 
@@ -58,12 +59,18 @@ protected:
         virtual void runListener() = 0;
         virtual const CanID &getCanIdForFilter() const = 0;
 
-        /// @brief Waits for the next frame. To be called by the listener thread.
-        can_frame nextFrame()
+        /// @return False if the listener is being stopped: the thread is to return.
+        bool nextFrame(can_frame &frame)
         {
-            can_frame frame;
-            can_listener_receive(_listenerId, &frame, K_FOREVER);
-            return frame;
+            return can_listener_receive(_listenerId, &frame, K_FOREVER) == 0;
+        }
+
+        /// @brief To be called by the destructor of a derived class: the thread uses
+        /// its members.
+        void stop()
+        {
+            can_listener_stop(_listenerId);
+            _listenerId = -1;
         }
 
     private:
@@ -95,6 +102,7 @@ private:
     {
     public:
         ZephyrCanSubscriptionListener(const device *const canDevice);
+        ~ZephyrCanSubscriptionListener();
 
     protected:
         void runListener() override;
@@ -116,6 +124,7 @@ private:
     {
     public:
         ZephyrCanSubscriptionListener(const device *const canDevice);
+        ~ZephyrCanSubscriptionListener();
 
     protected:
         void runListener() override;
