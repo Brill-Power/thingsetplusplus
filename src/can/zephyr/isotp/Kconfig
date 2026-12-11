@@ -91,6 +91,10 @@ config ISOTP_FAST_THREAD_PRIORITY
 	  frames and runs the ISO-TP state machines. It only runs when there
 	  is something for it to do.
 
+	  Started by a thread in user mode, the thread is a user thread, and the
+	  thread that starts it has to be of the same or a higher priority:
+	  see thingset_can_access.h.
+
 config ISOTP_FAST_PER_FRAME_DISPATCH
 	bool "Per-frame dispatch"
 	help

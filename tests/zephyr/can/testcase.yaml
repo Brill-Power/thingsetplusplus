@@ -7,3 +7,12 @@ tests:
     extra_args:
       - EXTRA_CFLAGS=-Werror
       - EXTRA_CXXFLAGS=-Werror
+  thingset++.ZephyrClientServer.userspace:
+    # The same tests, with everything in user mode. The native targets have none.
+    filter: CONFIG_ARCH_HAS_USERSPACE
+    integration_platforms:
+      - qemu_x86
+    extra_args:
+      - EXTRA_CONF_FILE=userspace.conf
+      - EXTRA_CFLAGS=-Werror
+      - EXTRA_CXXFLAGS=-Werror

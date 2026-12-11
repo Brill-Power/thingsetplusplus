@@ -5,7 +5,7 @@ project(thingset_plus_plus_zephyr_userspace_test)
 
 set(CMAKE_CXX_STANDARD 20)
 
-target_sources(app PRIVATE src/main.cpp)
+target_sources(app PRIVATE src/main.cpp src/can.cpp)
 
 # The tests are held to the same warning set as the library
 target_link_libraries(app PRIVATE thingset_strict_interface)
