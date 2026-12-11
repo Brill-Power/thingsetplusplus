@@ -13,7 +13,8 @@
  *
  * Every thread, stack, queue, semaphore and mutex that the CAN transport uses is
  * declared here and defined in can_kernel_objects.c, which explains why. Those of
- * ISO-TP are in isotp_fast_kernel_objects.h. Code that takes an object from one of the
+ * ISO-TP are in isotp_fast_kernel_objects.h, and the resource pool, which all the
+ * transports share, is in kernel_objects.h. Code that takes an object from one of the
  * arrays keeps the object's state (in use, owner, ...) in an array of its own, at the
  * same index.
  */
@@ -63,16 +64,8 @@ K_THREAD_STACK_ARRAY_DECLARE(can_listener_stacks, CONFIG_THINGSET_PLUS_PLUS_CAN_
 /** Queues of struct can_frame, one per listener */
 extern struct k_msgq can_listener_msgqs[CONFIG_THINGSET_PLUS_PLUS_CAN_MAX_SUBSCRIPTIONS];
 
-/* Resource pool for user threads */
-
-#ifdef CONFIG_USERSPACE
-/** The kernel allocates from this when a user thread of the transport calls k_poll() */
-extern struct k_heap thingset_can_resource_heap;
-#endif
-
 /* ThingSet over CAN */
 
-/** Guards the claiming of a node address */
 extern struct k_mutex thingset_can_bind_lock;
 /** Client transports wait on these for their response. Each connected transport has an
  * ISO-TP binding, so there is one semaphore per binding. */
