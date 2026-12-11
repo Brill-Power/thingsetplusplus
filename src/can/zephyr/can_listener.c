@@ -87,7 +87,7 @@ int can_listener_receive(int id, struct can_frame *frame, k_timeout_t timeout)
         return -ECANCELED;
     }
     int result = k_msgq_get(&can_listener_msgqs[id], frame, timeout);
-    /* may have been woken by can_listener_stop() */
+    /* can_listener_stop() wakes the thread with an empty frame, so check again. */
     if (atomic_get(&slot->stopping)) {
         return -ECANCELED;
     }
@@ -109,12 +109,14 @@ void can_listener_stop(int id)
     can_remove_rx_filter(slot->dev, slot->driver_filter_id);
 
     if (k_current_get() == &can_listener_threads[id]) {
-        /* Nobody can wait for the thread. It ends here, and the listener stays taken. */
+        /* The thread is stopping itself, so nothing can wait for it to return. It ends
+         * here and its listener stays in use. */
         k_thread_abort(k_current_get());
         return;
     }
 
-    /* Not aborted, as it may hold a lock or memory: told to return, woken and waited for */
+    /* Aborting the thread could leave a lock held or memory allocated. Instead, ask it
+     * to return, wake it and wait for it to end. */
     static const struct can_frame wake_up;
 
     atomic_set(&slot->stopping, 1);

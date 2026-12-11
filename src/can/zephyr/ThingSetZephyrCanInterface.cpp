@@ -167,7 +167,7 @@ bool ThingSetZephyrCanInterface::bind(uint8_t nodeAddress)
         _claimFilterId = addFilter(CanID().setTarget(CanID::broadcastAddress).setBridge(0), onAddressClaimReceived);
         int anyDiscoverFilterId = addFilter(CanID().setSource(CanID::anonymousAddress), onAnyAddressDiscoverReceived);
 
-        /* so that bind can be called again */
+        /* Gives up the bind and undoes what it did, so that bind() can be called again. */
         auto abandon = [&](const char *what, int error) {
             LOG_ERROR("Failed to %s: %d", what, error);
             can_receiver_remove_filter(_claimFilterId);
@@ -176,7 +176,8 @@ bool ThingSetZephyrCanInterface::bind(uint8_t nodeAddress)
             _nodeAddress = CanID::broadcastAddress;
             return false;
         };
-        /* without the filters, an address that another node holds would be claimed */
+        /* Without these filters the node would not hear that another node holds the address,
+         * and would claim it. */
         if (_claimFilterId < 0 || anyDiscoverFilterId < 0) {
             return abandon("add address claim filters", _claimFilterId < 0 ? _claimFilterId : anyDiscoverFilterId);
         }
@@ -196,7 +197,8 @@ bool ThingSetZephyrCanInterface::bind(uint8_t nodeAddress)
                    .setFd(true);
             int err = can_sender_submit(_canDevice, txFrame.getFrame(), nullptr, nullptr);
             if (err == -EPERM) {
-                /* trying again does not help */
+                /* A user thread of too low a priority cannot start the sender thread (see
+                 * thingset_can_access.h). A retry would fail in the same way. */
                 return abandon("send address discovery frame", err);
             }
             if (err != 0) {
@@ -239,7 +241,8 @@ bool ThingSetZephyrCanInterface::bind(uint8_t nodeAddress)
         _discoverFilterId =
             addFilter(CanID().setSource(CanID::anonymousAddress).setTarget(_nodeAddress), onAddressDiscoverReceived);
         if (_discoverFilterId < 0) {
-            /* the address has been claimed, but cannot be defended */
+            /* The address is claimed, but without this filter the node cannot answer a
+             * node that asks whether the address is in use. */
             int error = _discoverFilterId;
             _discoverFilterId = -1;
             return abandon("add address discovery filter", error);
