@@ -5,6 +5,8 @@
  */
 
 #include "thingset++/ip/sockets/ThingSetSocketServerTransport.hpp"
+#include "thingset++/ThingSetStatus.hpp"
+#include "thingset++/internal/RequestFraming.hpp"
 #include "thingset++/internal/logging.hpp"
 #include <assert.h>
 #include <array>
@@ -29,6 +31,7 @@ static_assert(THINGSET_IP_POLL_ENTRY_SIZE == sizeof(pollfd));
 #include <netinet/tcp.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <chrono>
 #include <iostream>
 
 #define __ASSERT(test, fmt, ...) { if (!(test)) { throw std::invalid_argument(fmt); } }
@@ -44,6 +47,16 @@ static bool wouldBlock(int error)
     return error == EAGAIN;
 #else
     return error == EAGAIN || error == EWOULDBLOCK;
+#endif
+}
+
+static int64_t millisecondsNow()
+{
+#ifdef __ZEPHYR__
+    return k_uptime_get();
+#else
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
 #endif
 }
 
@@ -338,6 +351,12 @@ void _ThingSetSocketServerTransport::runHandler()
                     releaseSlot(i);
                 }
                 else {
+                    rxLen = receiveRest(clientSocketHandle, rxLen);
+                    if (rxLen == 0) {
+                        // no telling where this client's next request would start
+                        releaseSlot(i);
+                        continue;
+                    }
                     getpeername(clientSocketHandle, (sockaddr *)&addr, &len);
                     int txLen = _callback(addr, _rxBuf, rxLen, _txBuf, sizeof(_txBuf));
                     if (txLen > 0) {
@@ -359,6 +378,65 @@ void _ThingSetSocketServerTransport::runHandler()
     }
 
     LOG_INFO("Shut down handler thread");
+}
+
+size_t _ThingSetSocketServerTransport::receiveRest(int sock, size_t length)
+{
+    const int64_t deadline = millisecondsNow() + THINGSET_PLUS_PLUS_SOCKET_SERVER_REQUEST_TIMEOUT;
+
+    // anything but a truncated binary request is handed on as it is
+    while (binaryRequestExtent(_rxBuf, length) == RequestExtent::partial) {
+        if (length == sizeof(_rxBuf)) {
+            LOG_WARN("Request on socket %d is longer than the receive buffer of %d bytes; closing", sock,
+                     (int)sizeof(_rxBuf));
+            refuse(sock, ThingSetStatusCode::requestTooLarge);
+            return 0;
+        }
+
+        const int64_t remaining = deadline - millisecondsNow();
+        if (remaining <= 0) {
+            LOG_WARN("Request on socket %d broke off after %d bytes; closing", sock, (int)length);
+            refuse(sock, ThingSetStatusCode::requestIncomplete);
+            return 0;
+        }
+        if (!_runHandler) {
+            return 0;
+        }
+
+        // in steps, so that the thread notices when it is told to stop
+        PollDescriptor client[1];
+        client->fd = sock;
+        int ret = poll(client, 1, remaining < 10 ? (int)remaining : 10);
+        if (ret < 0) {
+            LOG_ERROR("Polling error on socket %d: %d; closing", sock, errno);
+            return 0;
+        }
+        if (ret == 0) {
+            continue;
+        }
+
+        int received = recv(sock, _rxBuf + length, sizeof(_rxBuf) - length, 0);
+        if (received < 0) {
+            if (wouldBlock(errno)) {
+                continue;
+            }
+            LOG_ERROR("Receive error on socket %d: %d; closing", sock, errno);
+            return 0;
+        }
+        if (received == 0) {
+            return 0;
+        }
+        length += received;
+    }
+    return length;
+}
+
+void _ThingSetSocketServerTransport::refuse(int sock, uint8_t status)
+{
+    // best effort: the client may be gone or not reading
+    if (send(sock, &status, sizeof(status), 0) != (ssize_t)sizeof(status)) {
+        LOG_DEBUG("Could not send status 0x%x to socket %d: %d", status, sock, errno);
+    }
 }
 
 void _ThingSetSocketServerTransport::releaseSlot(size_t slot)
