@@ -1007,13 +1007,7 @@ ZTEST_USER(ZephyrReports, test_report_fails_without_acknowledgement)
 #endif
 }
 
-/* Without memory for another decoder, the reports of a node are dropped until there is. Needs a heap of a
- * fixed size, as with user mode. */
-#if defined(CONFIG_COMMON_LIBC_MALLOC_ARENA_SIZE) && CONFIG_COMMON_LIBC_MALLOC_ARENA_SIZE > 0
-#define HEAP_CAN_BE_USED_UP 1
-static void *heapBlocks[CONFIG_COMMON_LIBC_MALLOC_ARENA_SIZE / 16];
-#endif
-
+/* Without a decoder left in the pool, the reports of a new node are dropped until there is one */
 ZTEST_USER(ZephyrReports, test_report_from_node_there_is_no_memory_for)
 {
     /* a report in one frame from a new node: subset 0, { 1: 2 } */
@@ -1025,24 +1019,21 @@ ZTEST_USER(ZephyrReports, test_report_from_node_there_is_no_memory_for)
                                    .setSequenceNumber(0)
                                    .setSource(0x77);
 
-#ifdef HEAP_CAN_BE_USED_UP
-    size_t blocks = 0;
-    for (size_t size : { 1024, 256, 64, 16, 8 }) {
-        while (blocks < ARRAY_SIZE(heapBlocks) && (heapBlocks[blocks] = malloc(size)) != nullptr) {
-            blocks++;
+    int heard;
+    int taken = 0;
+    {
+        /* takes from the pool that the subscription takes from */
+        SenderDecoders<uint8_t, Can::StreamingCanThingSetBinaryDecoder<Can::Zephyr::CanFrame>> rest;
+        while (taken <= CONFIG_THINGSET_PLUS_PLUS_SUBSCRIPTION_MAX_SENDERS && rest.renew((uint8_t)taken) != nullptr) {
+            taken++;
         }
-    }
-    zassert_true(blocks < ARRAY_SIZE(heapBlocks), "the heap was not used up");
 
-    k_sem_reset(report.arrived);
-    sendRawOn(serverCanDevice, newNode, payload, sizeof(payload));
-    int heard = k_sem_take(report.arrived, K_MSEC(200));
-
-    while (blocks > 0) {
-        free(heapBlocks[--blocks]);
+        k_sem_reset(report.arrived);
+        sendRawOn(serverCanDevice, newNode, payload, sizeof(payload));
+        heard = k_sem_take(report.arrived, K_MSEC(200));
     }
-    zassert_not_equal(0, heard, "a report was decoded without memory for a decoder");
-#endif
+    zassert_true(taken > 0 && taken <= CONFIG_THINGSET_PLUS_PLUS_SUBSCRIPTION_MAX_SENDERS, "%d decoders were left", taken);
+    zassert_not_equal(0, heard, "a report was decoded without a decoder left in the pool");
 
     k_sem_reset(report.arrived);
     sendRawOn(serverCanDevice, newNode, payload, sizeof(payload));

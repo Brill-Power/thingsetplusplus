@@ -17,9 +17,7 @@
  * - that thread has access to everything the application's callbacks use, because the
  *   transport's threads inherit its access;
  * - nothing passed to the transport is on a stack (interfaces, transports, servers,
- *   buffers, ISO-TP options), because a user thread cannot access another thread's stack;
- * - the C library's heap (CONFIG_COMMON_LIBC_MALLOC_ARENA_SIZE) has room for one decoder
- *   for each node that a subscription receives reports from.
+ *   buffers, ISO-TP options), because a user thread cannot access another thread's stack.
  */
 
 #include <zephyr/device.h>

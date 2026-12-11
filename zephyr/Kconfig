@@ -45,6 +45,20 @@ config THINGSET_PLUS_PLUS_ENHANCED_REPORTING
 		Automatically encode device EUI at start of payload and use a
 		dedicated request type (0x1E) to denote this format
 
+config THINGSET_PLUS_PLUS_SUBSCRIPTION_MAX_SENDERS
+	int "Number of senders whose reports can be decoded"
+	range 1 255
+	default 4
+	help
+	  A subscription keeps a decoder for each sender it has received a
+	  report from, until the subscription ends. The decoders come from a
+	  pool of this many, which all the subscriptions of one transport
+	  share. The reports of a sender that the pool has no decoder for are
+	  dropped, and an error is logged.
+
+	  A decoder for CAN takes about 0.5 KB. The pool of a transport takes
+	  no memory in an application that does not subscribe with it.
+
 config THINGSET_PLUS_PLUS_BACKEND_CAN
 	bool "Enable CAN backend"
 	default false

@@ -5,6 +5,7 @@
  */
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -19,7 +20,11 @@
 namespace ThingSet {
 
 /// @brief Decoders of a subscription, one per sender. Unlike a standard container, it
-/// reports a failed allocation instead of ending the program.
+/// reports that there is no memory for another decoder instead of ending the program.
+///
+/// On Zephyr the decoders come from a pool of
+/// CONFIG_THINGSET_PLUS_PLUS_SUBSCRIPTION_MAX_SENDERS, which all the subscriptions of one
+/// transport share. Elsewhere they come from malloc().
 template <typename Key, typename Decoder>
 class SenderDecoders
 {
@@ -30,7 +35,50 @@ private:
         Key key;
         Decoder decoder;
     };
+
+#ifdef CONFIG_THINGSET_PLUS_PLUS_SUBSCRIPTION_MAX_SENDERS
+    struct Slot
+    {
+        std::atomic<bool> used;
+        alignas(Entry) unsigned char memory[sizeof(Entry)];
+    };
+
+    static constinit inline Slot slots[CONFIG_THINGSET_PLUS_PLUS_SUBSCRIPTION_MAX_SENDERS] {};
+
+    static void *allocate()
+    {
+        for (Slot &slot : slots) {
+            bool expected = false;
+            if (slot.used.compare_exchange_strong(expected, true)) {
+                return slot.memory;
+            }
+        }
+        return nullptr;
+    }
+
+    static void release(void *memory)
+    {
+        for (Slot &slot : slots) {
+            if (slot.memory == memory) {
+                slot.used = false;
+                return;
+            }
+        }
+    }
+#else
     static_assert(alignof(Entry) <= alignof(std::max_align_t), "malloc() does not align enough for this");
+
+    /* operator new does not return when out of memory */
+    static void *allocate()
+    {
+        return malloc(sizeof(Entry));
+    }
+
+    static void release(void *memory)
+    {
+        free(memory);
+    }
+#endif
 
     Entry *_first = nullptr;
 
@@ -45,7 +93,7 @@ public:
             Entry *entry = _first;
             _first = entry->next;
             entry->~Entry();
-            free(entry);
+            release(entry);
         }
     }
 
@@ -61,7 +109,7 @@ public:
     }
 
     /// @brief Replaces the decoder of a sender with a new one.
-    /// @return The decoder, or null if there is no memory for one.
+    /// @return The decoder, or null if there is no memory for another sender.
     Decoder *renew(const Key &key)
     {
         Decoder *decoder = find(key);
@@ -69,8 +117,7 @@ public:
             *decoder = Decoder();
             return decoder;
         }
-        /* operator new does not return when out of memory */
-        void *memory = malloc(sizeof(Entry));
+        void *memory = allocate();
         if (memory == nullptr) {
             return nullptr;
         }
