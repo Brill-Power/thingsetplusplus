@@ -32,9 +32,9 @@
  * that pool then needs room for a poll entry (struct zsock_pollfd, 8 bytes) per client
  * of the server, plus two.
  *
- * To be called in supervisor mode, after the thread is created and before it first
- * uses the transport: a K_THREAD_DEFINE thread exists once main() runs. The grant ends
- * with the thread. Without CONFIG_USERSPACE it does nothing.
+ * Call it in supervisor mode, after the thread is created and before the thread first
+ * uses the transport. A K_THREAD_DEFINE thread exists once main() runs. The grant ends
+ * with the thread. Without CONFIG_USERSPACE this function does nothing.
  *
  * @retval 0 on success
  * @retval -ESRCH if the thread does not exist

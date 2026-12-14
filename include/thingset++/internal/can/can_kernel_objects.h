@@ -12,11 +12,12 @@
  * @brief The kernel objects of the CAN transport
  *
  * Every thread, stack, queue, semaphore and mutex that the CAN transport uses is
- * declared here and defined in can_kernel_objects.c, which explains why. Those of
- * ISO-TP are in isotp_fast_kernel_objects.h, and the resource pool, which all the
- * transports share, is in kernel_objects.h. Code that takes an object from one of the
- * arrays keeps the object's state (in use, owner, ...) in an array of its own, at the
- * same index.
+ * declared here and defined in can_kernel_objects.c. A user thread can only use a
+ * kernel object that is a global variable outside the memory that user threads can
+ * access, so the objects cannot be members of the C++ classes. Those of ISO-TP are in
+ * isotp_fast_kernel_objects.h, and the resource pool, which all the transports share, is
+ * in kernel_objects.h. Code that takes an object from one of the arrays keeps the
+ * object's state (in use, owner, ...) in an array of its own, at the same index.
  */
 
 #include <canbus/can_sender.h>

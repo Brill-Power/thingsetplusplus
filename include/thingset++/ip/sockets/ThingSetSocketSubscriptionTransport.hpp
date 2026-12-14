@@ -44,7 +44,8 @@ protected:
     bool subscribe(std::function<void(const SocketEndpoint &, ThingSetBinaryDecoder &)> callback) override;
 
     void runListener();
-    /// @brief Asked before anything that cannot be undone if the thread cannot start.
+    /// @brief Whether the thread can be started. subscribe() checks this before it binds
+    /// the socket, because a bound socket cannot be unbound.
     virtual bool canStartThread()
     {
         return true;

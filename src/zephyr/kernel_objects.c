@@ -6,9 +6,9 @@
 
 /*
  * The resource pool that the transports share. It is built into the thingset++_kernel
- * library with their kernel objects: see can_kernel_objects.c. This file runs in
- * supervisor mode, even when the rest of ThingSet++ runs in user mode, so put nothing
- * else in it.
+ * library with their kernel objects, outside the memory that user threads can access.
+ * This file runs in supervisor mode, even when the rest of ThingSet++ runs in user mode,
+ * so put nothing else in it.
  */
 
 #include <thingset++/internal/zephyr/kernel_objects.h>

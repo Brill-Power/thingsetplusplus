@@ -118,8 +118,8 @@ private:
     void releaseSlot(size_t slot);
 
 protected:
-    /// @brief Whether the threads can be started, which is asked before anything is
-    /// done that cannot be undone if they cannot.
+    /// @brief Whether the threads can be started. listen() checks this before it binds
+    /// the sockets, because a bound socket cannot be unbound.
     virtual bool canStartThreads()
     {
         return true;

@@ -14,7 +14,9 @@ extern "C" {
 #endif
 
 /**
- * What thingset_ip_grant_access() is made of. To be called in supervisor mode.
+ * Assigns the thread a resource pool and grants it access to the threads of the IP
+ * transport and to the given sockets. thingset_ip_grant_access() calls it with the
+ * sockets of a transport. Call it in supervisor mode.
  *
  * @retval 0 on success
  * @retval -ESRCH if the thread does not exist

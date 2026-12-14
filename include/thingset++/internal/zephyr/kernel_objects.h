@@ -12,8 +12,8 @@
  * @brief What the transports share for user-mode threads
  *
  * Each transport's kernel objects are in files of their own (can_kernel_objects.c, ...).
- * All of them are built into the thingset++_kernel library: see can_kernel_objects.c
- * for why.
+ * All of them are built into the thingset++_kernel library, which keeps them outside
+ * the memory that user threads can access.
  */
 
 #include <zephyr/kernel.h>
