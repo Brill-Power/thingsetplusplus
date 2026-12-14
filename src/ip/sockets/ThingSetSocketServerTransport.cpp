@@ -353,7 +353,7 @@ void _ThingSetSocketServerTransport::runHandler()
                 else {
                     rxLen = receiveRest(clientSocketHandle, rxLen);
                     if (rxLen == 0) {
-                        // no telling where this client's next request would start
+                        // the server cannot tell where this client's next request would start
                         releaseSlot(i);
                         continue;
                     }
@@ -385,7 +385,7 @@ size_t _ThingSetSocketServerTransport::receiveRest(int sock, size_t length)
     const int64_t deadline = millisecondsNow() + THINGSET_PLUS_PLUS_SOCKET_SERVER_REQUEST_TIMEOUT;
 
     // anything but a truncated binary request is handed on as it is
-    while (binaryRequestExtent(_rxBuf, length) == RequestExtent::partial) {
+    while (getBinaryRequestExtent(_rxBuf, length) == RequestExtent::partial) {
         if (length == sizeof(_rxBuf)) {
             LOG_WARN("Request on socket %d is longer than the receive buffer of %d bytes; closing", sock,
                      (int)sizeof(_rxBuf));
@@ -433,7 +433,7 @@ size_t _ThingSetSocketServerTransport::receiveRest(int sock, size_t length)
 
 void _ThingSetSocketServerTransport::refuse(int sock, uint8_t status)
 {
-    // best effort: the client may be gone or not reading
+    // best effort: the client may have disconnected or may not be reading
     if (send(sock, &status, sizeof(status), 0) != (ssize_t)sizeof(status)) {
         LOG_DEBUG("Could not send status 0x%x to socket %d: %d", status, sock, errno);
     }

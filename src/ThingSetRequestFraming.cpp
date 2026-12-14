@@ -26,8 +26,9 @@ static const uint64_t Indefinite = UINT64_MAX;
 
 static const uint8_t Break = 0xff;
 
-/// @brief Passes over one CBOR data item and all that is nested in it. Iterative, so
-/// that stack use does not depend on what a client sends.
+/// @brief Passes over one CBOR data item and all that is nested in it. The decoder's
+/// skip() is not used because it calls itself for each level of nesting, without a
+/// limit. This one is iterative, so its stack use does not depend on what a client sends.
 static Skip skipItem(const uint8_t *&position, const uint8_t *end)
 {
     // items still to come at each level of nesting
@@ -134,7 +135,7 @@ static Skip skipItem(const uint8_t *&position, const uint8_t *end)
     }
 }
 
-RequestExtent binaryRequestExtent(const uint8_t *request, size_t length)
+RequestExtent getBinaryRequestExtent(const uint8_t *request, size_t length)
 {
     const uint8_t *position = request;
     const uint8_t *const end = request + length;
@@ -154,6 +155,7 @@ RequestExtent binaryRequestExtent(const uint8_t *request, size_t length)
                 return RequestExtent::unknown;
         }
         if (position == end) {
+            // the type of the forwarded request has not arrived yet
             return RequestExtent::partial;
         }
         type = *position++;
@@ -186,7 +188,7 @@ RequestExtent binaryRequestExtent(const uint8_t *request, size_t length)
                 return RequestExtent::unknown;
         }
     }
-    return RequestExtent::whole;
+    return RequestExtent::complete;
 }
 
 } // namespace ThingSet

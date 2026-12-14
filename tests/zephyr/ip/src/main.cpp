@@ -284,7 +284,8 @@ ZTEST_USER(ZephyrIp, test_request_that_is_not_binary_is_not_waited_for)
                  >= 1);
 }
 
-/* The client is told and the connection closed: no telling where its next request starts */
+/* The client is told and the connection is closed, because the server cannot tell where
+ * its next request would start. */
 ZTEST_USER(ZephyrIp, test_request_never_finished)
 {
     LargeArray before;

@@ -449,7 +449,7 @@ TEST(SocketIpClientServer, UnrecognisedRequestGetsBadRequest)
 // binary update of the root: the ID 0x300 to 25.0
 static const uint8_t updateTo25[] = { (uint8_t)ThingSetBinaryRequestType::update, 0x00, 0xa1, 0x19, 0x03, 0x00, 0xfa, 0x41, 0xc8, 0x00, 0x00 };
 
-TEST(SocketIpClientServer, RequestInPiecesIsHandledOnceWhole)
+TEST(SocketIpClientServer, RequestInPiecesIsHandledOnceComplete)
 {
     ThingSetReadWriteProperty<float> totalVoltage { 0x300, 0, "totalVoltage", 24.0f };
     ThingSetSocketServerTransport serverTransport;
@@ -477,7 +477,8 @@ TEST(SocketIpClientServer, RequestInPiecesIsHandledOnceWhole)
     close(sock);
 }
 
-/// The connection is closed: no telling where the client's next request would start.
+/// The connection is closed, because the server cannot tell where the client's next
+/// request would start.
 TEST(SocketIpClientServer, RequestNeverFinishedIsRefused)
 {
     ThingSetReadWriteProperty<float> totalVoltage { 0x300, 0, "totalVoltage", 24.0f };
