@@ -25,6 +25,8 @@ protected:
     std::optional<uint16_t> _id;
     /// @brief The path to the node to which this request relates.
     std::optional<std::string> _path;
+    /// @brief The access level of the server handling this request.
+    ThingSetAccess *_serverAccess;
 
     ThingSetRequestContext(uint8_t *response);
 
@@ -45,6 +47,18 @@ public:
 
     std::string &path();
     uint16_t &id();
+
+    /// @brief The access level of the server handling this request. Changing it
+    /// changes the access of every later request to that server.
+    ThingSetAccess &serverAccess()
+    {
+        return *_serverAccess;
+    }
+
+    void bindServerAccess(ThingSetAccess &access)
+    {
+        _serverAccess = &access;
+    }
 
     virtual ThingSetEncoder &encoder() = 0;
     virtual ThingSetDecoder &decoder() = 0;

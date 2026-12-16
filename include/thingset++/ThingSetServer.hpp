@@ -26,6 +26,12 @@ public:
     virtual int handleForward(ThingSetRequestContext &context, uint8_t *request, size_t requestLen, uint8_t *response, size_t responseSize) = 0;
 };
 
+#ifdef CONFIG_THINGSET_PLUS_PLUS_AUTHENTICATION
+inline constexpr ThingSetAccess defaultServerAccess = ThingSetAccess::userReadWrite;
+#else
+inline constexpr ThingSetAccess defaultServerAccess = ThingSetAccess::anyReadWrite;
+#endif
+
 class _ThingSetServer
 {
 private:
@@ -40,6 +46,10 @@ protected:
 
 public:
     virtual bool listen() = 0;
+
+    /// @brief The roles whose access this server currently grants to requests.
+    ThingSetAccess getAccess() const { return _access; }
+    void setAccess(ThingSetAccess access) { _access = access; }
 
 #ifdef ENABLE_TEXT_MODE
     void setTextOptions(TextEncoderOptions opts) { _textOpts = opts; }

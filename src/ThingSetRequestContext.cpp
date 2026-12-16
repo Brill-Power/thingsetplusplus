@@ -10,7 +10,7 @@
 namespace ThingSet {
 
 ThingSetRequestContext::ThingSetRequestContext(uint8_t *response)
-    : _response(response), index(SIZE_MAX)
+    : _response(response), _serverAccess(nullptr), index(SIZE_MAX)
 {}
 
 uint16_t &ThingSetRequestContext::id()

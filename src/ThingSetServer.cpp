@@ -18,7 +18,7 @@ static const uint16_t MetadataNameId = 0x1a;
 static const uint16_t MetadataTypeId = 0x1b;
 static const uint16_t MetadataAccessId = 0x1c;
 
-_ThingSetServer::_ThingSetServer(ThingSetForwarder *forwarder) : _access(ThingSetAccess::anyReadWrite), _forwarder(forwarder)
+_ThingSetServer::_ThingSetServer(ThingSetForwarder *forwarder) : _access(defaultServerAccess), _forwarder(forwarder)
 {}
 
 int _ThingSetServer::handleBinaryRequest(uint8_t *request, size_t requestLen, uint8_t *response, size_t responseSize)
@@ -37,6 +37,7 @@ int _ThingSetServer::handleTextRequest(uint8_t *request, size_t requestLen, uint
 
 int _ThingSetServer::handleRequest(ThingSetRequestContext &context, uint8_t *request, size_t requestLen, uint8_t *response, size_t responseSize)
 {
+    context.bindServerAccess(_access);
     if (!context.hasValidEndpoint())
     {
         context.setStatus(ThingSetStatusCode::badRequest);
