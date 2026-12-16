@@ -9,6 +9,19 @@ config THINGSET_PLUS_PLUS_SOCKET_SERVER_RX_BUFFER_SIZE
 	int "Receive buffer size in bytes for socket server"
 	default 1024
 
+config THINGSET_PLUS_PLUS_SOCKET_SERVER_REQUEST_TIMEOUT
+	int "Milliseconds for a request to arrive in full at the socket server"
+	range 10 60000
+	default 1000
+	help
+	  A binary request may arrive over TCP in several pieces. When the
+	  first piece has arrived, the server reads the rest from that client
+	  before it serves another client. If the rest does not arrive within
+	  this time, the server answers that the request is incomplete and
+	  closes the connection. The time has to cover a retransmitted
+	  segment. It is also the longest that one client can delay the
+	  others.
+
 config THINGSET_PLUS_PLUS_SOCKET_SERVER_KEEPALIVE
 	bool "Probe idle client connections with TCP keepalive"
 	depends on NET_TCP

@@ -25,6 +25,7 @@
 // Use Zephyr Kconfig values
 #define THINGSET_PLUS_PLUS_SOCKET_SERVER_TX_BUFFER_SIZE CONFIG_THINGSET_PLUS_PLUS_SOCKET_SERVER_TX_BUFFER_SIZE
 #define THINGSET_PLUS_PLUS_SOCKET_SERVER_RX_BUFFER_SIZE CONFIG_THINGSET_PLUS_PLUS_SOCKET_SERVER_RX_BUFFER_SIZE
+#define THINGSET_PLUS_PLUS_SOCKET_SERVER_REQUEST_TIMEOUT CONFIG_THINGSET_PLUS_PLUS_SOCKET_SERVER_REQUEST_TIMEOUT
 #ifdef CONFIG_THINGSET_PLUS_PLUS_SOCKET_SERVER_KEEPALIVE
 #define THINGSET_PLUS_PLUS_SOCKET_SERVER_KEEPALIVE 1
 #define THINGSET_PLUS_PLUS_SOCKET_SERVER_KEEPALIVE_IDLE CONFIG_THINGSET_PLUS_PLUS_SOCKET_SERVER_KEEPALIVE_IDLE
@@ -41,6 +42,10 @@
 #endif
 #ifndef THINGSET_PLUS_PLUS_SOCKET_SERVER_RX_BUFFER_SIZE
 #define THINGSET_PLUS_PLUS_SOCKET_SERVER_RX_BUFFER_SIZE 1024
+#endif
+// milliseconds for a request to arrive in full
+#ifndef THINGSET_PLUS_PLUS_SOCKET_SERVER_REQUEST_TIMEOUT
+#define THINGSET_PLUS_PLUS_SOCKET_SERVER_REQUEST_TIMEOUT 1000
 #endif
 #ifndef THINGSET_PLUS_PLUS_SOCKET_SERVER_KEEPALIVE
 #define THINGSET_PLUS_PLUS_SOCKET_SERVER_KEEPALIVE 1
@@ -115,6 +120,11 @@ private:
     bool enqueuePendingSocket(int sock);
     /// Handler side - move queued sockets into free slots
     void adoptPendingSockets();
+    /// Handler side - reads the rest of a request; returns its length, or zero if it is
+    /// not to be handled
+    size_t receiveRest(int sock, size_t length);
+    /// Handler side - tells a client why its request is not handled
+    void refuse(int sock, uint8_t status);
     void releaseSlot(size_t slot);
 
 protected:
@@ -124,17 +134,15 @@ protected:
     {
         return true;
     }
-    /// @return True if the threads were started.
     virtual bool startThreads() = 0;
-    /// @brief Called by the acceptor thread for a socket that it has accepted, before it
-    /// leaves the socket to the handler thread.
+    /// @brief Called by the acceptor thread before it leaves a socket to the handler.
     virtual void shareWithHandler(int)
     {}
     void runAcceptor();
     void runHandler();
 
 #ifdef __ZEPHYR__
-    // in brackets, or it reads as a function of a type called int::...
+    // brackets, or it parses as int::thingset_ip_grant_access
     friend int(::thingset_ip_grant_access)(ThingSet::Ip::Sockets::ThingSetSocketServerTransport &transport,
                                            k_tid_t thread);
 #endif // __ZEPHYR__
