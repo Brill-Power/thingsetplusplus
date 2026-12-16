@@ -27,3 +27,8 @@ if (NOT ENABLE_ZEPHYR)
         THINGSET_PLUS_PLUS_SOCKET_SERVER_TX_BUFFER_SIZE=${THINGSET_PLUS_PLUS_SOCKET_SERVER_TX_BUFFER_SIZE}
         THINGSET_PLUS_PLUS_SOCKET_SERVER_RX_BUFFER_SIZE=${THINGSET_PLUS_PLUS_SOCKET_SERVER_RX_BUFFER_SIZE})
 endif()
+
+if (ENABLE_ZEPHYR)
+    # see src/CMakeLists.txt
+    target_sources(thingset++_kernel PRIVATE zephyr/ip_kernel_objects.c zephyr/ip_access.c)
+endif()

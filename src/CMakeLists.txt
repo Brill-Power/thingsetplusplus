@@ -30,6 +30,15 @@ if(ENABLE_CLIENT)
     target_sources(thingset++ PRIVATE ThingSetClient.cpp ThingSetResult.cpp)
 endif()
 
+if(ENABLE_ZEPHYR AND (ENABLE_CAN OR ENABLE_SOCKETS))
+    # Kernel objects must not be in memory that user threads can access, hence a library
+    # apart from thingset++. The grant functions, which run in supervisor mode, go with it.
+    zephyr_library_named("thingset++_kernel")
+    target_link_libraries(thingset++_kernel PRIVATE thingset_strict_interface)
+    target_sources(thingset++_kernel PRIVATE zephyr/kernel_objects.c)
+    target_sources(thingset++ PRIVATE zephyr/transport_thread.c)
+endif()
+
 if(ENABLE_ASIO OR ENABLE_SOCKETS)
     message("ThingSet++ IP socket backend enabled")
     add_subdirectory(ip)

@@ -1,0 +1,13 @@
+# Copyright (c) 2026 Brill Power
+# SPDX-License-Identifier: Apache-2.0
+
+config THINGSET_PLUS_PLUS_TEST_LOAD
+	bool "Run the tests below a thread that keeps the processor busy"
+	help
+	  Starts a thread of the highest priority, in supervisor mode, that
+	  keeps the processor to itself for part of the time, as the threads of
+	  an application that matter more than its communication do. The tests,
+	  the server and the network stack have to do without the processor
+	  meanwhile. See load.conf.
+
+source "Kconfig.zephyr"

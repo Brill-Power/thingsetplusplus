@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: Apache-2.0
+
+tests:
+  thingset++.ZephyrIp:
+    integration_platforms:
+      - native_sim/native/64
+      - qemu_x86
+    extra_args:
+      - EXTRA_CFLAGS=-Werror
+      - EXTRA_CXXFLAGS=-Werror
+  thingset++.ZephyrIp.userspace:
+    # The native targets have no user mode
+    filter: CONFIG_ARCH_HAS_USERSPACE
+    integration_platforms:
+      - qemu_x86
+    extra_args:
+      - EXTRA_CONF_FILE=userspace.conf
+      - EXTRA_CFLAGS=-Werror
+      - EXTRA_CXXFLAGS=-Werror
+  thingset++.ZephyrIp.load:
+    # No cooperative threads, and a thread above them all that keeps the processor busy
+    integration_platforms:
+      - native_sim/native/64
+    extra_args:
+      - EXTRA_CONF_FILE=load.conf
+      - EXTRA_CFLAGS=-Werror
+      - EXTRA_CXXFLAGS=-Werror
+  thingset++.ZephyrIp.userspace.load:
+    filter: CONFIG_ARCH_HAS_USERSPACE
+    integration_platforms:
+      - qemu_x86
+    extra_args:
+      - EXTRA_CONF_FILE="userspace.conf;load.conf"
+      - EXTRA_CFLAGS=-Werror
+      - EXTRA_CXXFLAGS=-Werror
