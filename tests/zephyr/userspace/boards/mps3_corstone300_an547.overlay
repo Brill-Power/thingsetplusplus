@@ -1,0 +1,24 @@
+/*
+ * Copyright (c) 2026 Brill Power
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/* No CAN controller and no EEPROM: a loopback controller and a simulated EEPROM will do */
+/ {
+	chosen {
+		zephyr,canbus = &can_loopback0;
+		thingset,eeprom = &eeprom0;
+	};
+
+	can_loopback0: can_loopback0 {
+		compatible = "zephyr,can-loopback";
+		status = "okay";
+	};
+
+	eeprom0: eeprom0 {
+		status = "okay";
+		compatible = "zephyr,sim-eeprom";
+		size = <4096>;
+	};
+};

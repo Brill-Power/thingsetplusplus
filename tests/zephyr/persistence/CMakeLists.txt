@@ -10,3 +10,11 @@ target_sources(app PRIVATE ${test_sources})
 
 # The tests are held to the same warning set as the library
 target_link_libraries(app PRIVATE thingset_strict_interface)
+
+# User threads may only touch memory in a partition of their memory domain
+if(CONFIG_USERSPACE)
+    foreach(library thingset++ app)
+        set_property(TARGET zephyr_property_target APPEND PROPERTY COMPILE_OPTIONS
+                     "-l" $<TARGET_FILE_NAME:${library}> "thingset_partition")
+    endforeach()
+endif()

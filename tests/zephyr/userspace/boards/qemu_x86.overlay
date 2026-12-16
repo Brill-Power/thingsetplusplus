@@ -4,10 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* The emulated machine has no CAN controller: one that only talks to itself will do */
+/* No CAN controller: a loopback one will do */
 / {
 	chosen {
 		zephyr,canbus = &can_loopback0;
+		thingset,eeprom = &eeprom0;
 	};
 
 	can_loopback0: can_loopback0 {
