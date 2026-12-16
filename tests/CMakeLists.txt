@@ -39,7 +39,8 @@ target_sources(testapp PRIVATE TestBinaryEncoder.cpp
     TestEui.cpp
     TestClient.cpp
     TestServer.cpp
-    TestServerProtocol.cpp)
+    TestServerProtocol.cpp
+    TestAuthentication.cpp)
 
 # regrettably exlcude this test until we figure out why Socket server is broken on macOS
 if(NOT APPLE)

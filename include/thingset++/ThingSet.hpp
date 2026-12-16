@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include "thingset++/ThingSetAuthFunction.hpp"
 #include "thingset++/ThingSetFunction.hpp"
 #include "thingset++/ThingSetGroup.hpp"
 #include "thingset++/ThingSetProperty.hpp"

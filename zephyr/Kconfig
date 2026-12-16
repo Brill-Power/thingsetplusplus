@@ -9,6 +9,15 @@ config THINGSET_PLUS_PLUS_SERVER
 	bool "Enable server"
 	default false
 
+config THINGSET_PLUS_PLUS_AUTHENTICATION
+	bool "Start servers with user access only"
+	depends on THINGSET_PLUS_PLUS_SERVER
+	help
+		Servers start each boot with user access, so nodes restricted to
+		expert or manufacturer access cannot be written or executed until
+		a ThingSetAuthFunction raises that server's access level. Without
+		this option servers grant every role's access.
+
 config THINGSET_PLUS_PLUS_CLIENT
 	bool "Enable client"
 	default false
